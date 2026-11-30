@@ -1,22 +1,22 @@
 {
   "package": "dar-backup",
   "source": "https://pypistats.org/api/packages/dar-backup/overall?mirrors=false",
-  "updated": "2026-11-29",
+  "updated": "2026-11-30",
   "update_notice": {
     "status": "ok",
-    "timestamp": "2026-11-29T04:23:15Z"
+    "timestamp": "2026-11-30T04:25:14Z"
   },
   "recent": {
-    "last_day": 10,
-    "last_month": 418,
-    "last_week": 62
+    "last_day": 4,
+    "last_month": 414,
+    "last_week": 59
   },
-  "total_downloads": 6248,
+  "total_downloads": 6252,
   "rollups": {
-    "last_7_days": 122,
-    "last_30_days": 435,
-    "avg_7_days": 17.43,
-    "avg_30_days": 14.5
+    "last_7_days": 66,
+    "last_30_days": 432,
+    "avg_7_days": 9.43,
+    "avg_30_days": 14.4
   },
   "daily": [
     {
@@ -1630,6 +1630,10 @@
     {
       "timestamp": "2026-11-28T00:00:00Z",
       "count": 10
+    },
+    {
+      "timestamp": "2026-11-29T00:00:00Z",
+      "count": 4
     }
   ],
   "annotations": [
