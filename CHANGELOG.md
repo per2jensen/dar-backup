@@ -3,7 +3,13 @@
 
 High-level release summary. For detailed per-release notes see [v2/Changelog.md](v2/Changelog.md).
 
-## v2-1.1.12 - not released
+## v2-1.1.13 - not released
+
+### Added
+
+- scripts/dar-diff-size.sh prints a diff between two archives, useful when wondering   about archive sizes
+
+## v2-1.1.12 - 2026-11-12
 
 - Optional mount identity checks protect backup and separate manager/PAR2 destinations from writes to exposed underlying directories. Required backup/catalog mismatches record `PREFLIGHT_FAILED`; unavailable PAR2 storage preserves the verified backup as `WARNING` with `PAR2_PREFLIGHT_FAILED`; genuine current-archive skips carry `ALREADY_CURRENT`
 - Optional disk-backed percentage sampling and strictly reconciled data-slice coverage strengthen restore verification for large backups, including SELinux-EA-aware DAR slicing parsing, without changing existing configurations

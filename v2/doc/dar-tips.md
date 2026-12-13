@@ -14,6 +14,7 @@ Back to [README](../../README.md)
   - [Separate log file for command output](#separate-log-file-for-command-output)
   - [Trace Logging (Debug details)](#trace-logging-debug-details)
   - [Skipping cache directories](#skipping-cache-directories)
+  - [Figuring out reason for archive size differences](#figuring-out-reason-for-archive-size-differences)
   - [Protecting long backups from systemd-oomd](#protecting-long-backups-from-systemd-oomd)
     - [Solution: run dar-backup as a systemd service](#solution-run-dar-backup-as-a-systemd-service)
     - [Timer example](#timer-example)
@@ -84,8 +85,6 @@ dar-backup --list-contents media-files_INCR_2025-05-10 --selection="-g 'home/use
 dar-backup --list-contents media-files_INCR_2025-05-10 --selection="-I '*Z50*' -X '*.xmp'"
 ```
 
----
-
 ## Your restore tests fail with `METADATA_MISMATCH`
 
 You are probably running `dar-backup` as root. Dar-backup injects `--comparison-field=ignore-owner` to `dar` on restores to make life easy for non-root users.
@@ -103,8 +102,6 @@ all fields are considered except ownership.
 This is useful when dar is used by a non-privileged user. It will not consider a file has changed just because of a uid or gid mismatch and at restoration dar will not even try to set the file ownership.
 
 ```
-
----
 
 ## Merge FULL with DIFF, creating new FULL
 
@@ -125,8 +122,6 @@ for file in user-homedir_FULL_yyyy-mm-dd.*.dar; do
 done
 ```
 
----
-
 ## dar manager databases
 
 `dar-backup` now saves archive catalogs in dar catalog databases.
@@ -134,8 +129,6 @@ done
 This makes it easier to restore to a given date when having many FULL, DIFF and INCR archives.
 
 If the manager does not add an archive to it's catalog database, `dar-backup` will log an error and continue. The important part is verify the archive is usable and continue to other backup definitions.
-
----
 
 ## .darrc sets -vd -vf (since v0.6.4)
 
@@ -145,8 +138,6 @@ This is very useful in very long running jobs to get an indication that the back
 
 The `dar` output is streamed to the `dar-backup-commands.log` file.
 
----
-
 ## Separate log file for command output
 
 Dar-backup's log file is called `dar-backup.log`.
@@ -154,8 +145,6 @@ Dar-backup's log file is called `dar-backup.log`.
 In order to not clutter that log file with the output of commands being run, a new secondary log file has been introduced `dar-backup-commands.log`.
 
 The secondary log file can get quite cluttered, if you want to remove the clutter, run the `clean-log` script with the `--file` option, or simply delete it.
-
----
 
 ## Trace Logging (Debug details)
 
@@ -173,8 +162,6 @@ TRACE_LOG_MAX_BYTES = 10485760  # 10 MB default
 TRACE_LOG_BACKUP_COUNT = 1      # Keep 1 old trace file (default)
 ```
 
----
-
 ## Skipping cache directories
 
 The author uses the `--cache-directory-tagging` option in his backup definitions.
@@ -183,7 +170,38 @@ The effect is that directories with the [CACHEDIR.TAG](https://bford.info/cached
 
 If the option is not in the backup definition, the cache directories are backed up as any other.
 
----
+## Figuring out reason for archive size differences
+
+`dar-backup -d demoArchive -l` might show something like this:
+
+```bash
+(venv) $ dar-backup -d demoArchive -l
+demoArchive_FULL_2026-01-10 : 417,274 MB
+demoArchive_DIFF_2026-08-01 :  15,055 MB
+demoArchive_DIFF_2026-09-01 :  38,091 MB
+demoArchive_DIFF_2026-10-01 :  23,726 MB
+demoArchive_INCR_2026-10-25 :  21,718 MB
+demoArchive_INCR_2026-10-28 :     344 MB
+demoArchive_INCR_2026-10-31 :     373 MB
+demoArchive_INCR_2026-11-02 :     343 MB
+demoArchive_INCR_2026-11-04 :     534 MB
+demoArchive_DIFF_2026-11-07 :  45,854 MB
+```
+
+You might wonder what happened between 2026-10-01 and 2026-10-25
+and why the 2026-10-28 archive is so small (344 MB).
+
+You might also wonder about 2026-11-07, which increased in size
+by 22,128 MB (45,854 - 23,726).
+
+What happened for the author was that a mounted disk was in place on
+some backup runs, and not on others. The mounted disk contained a lot
+of data, and thus the archives sizes differed significantly.
+
+The author was able to identify the issue quickly using the script `dar-diff-size.sh`
+
+This script will help you find the largest additions/changes between
+two archives, e.g. between demoArchive_DIFF_2026-10-01 and demoArchive_DIFF_2026-11-07.
 
 ## Protecting long backups from systemd-oomd
 
