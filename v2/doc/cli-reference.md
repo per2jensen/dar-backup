@@ -6,7 +6,7 @@ Back to [README](../../README.md)
 
 | Command | Description |
 | --- | --- |
-| [dar-backup](#dar-backup-options) | Perform full, differential, or incremental backups with verification and restore testing |
+| [dar-backup](#dar-backup-options) | Perform backups, verify existing archives, and run restore testing |
 | [manager](#manager-options) | Maintain and query catalog databases for archives |
 | [cleanup](#cleanup-options) | Remove outdated DIFF/INCR archives (and optionally FULLs) |
 | [clean-log](#clean-log-options) | Clean up excessive log output from dar command logs |
@@ -35,6 +35,7 @@ Available options:
 --examples                           Show examples of using dar-backup.py.
 -l, --list                           List available backups.
 --list-contents <archive>            List the contents of a specified archive.
+--verify-archive <archive>           Verify an existing FULL/DIFF/INCR archive and run configured restore tests.
 --list-definitions                   List backup definitions from BACKUP.D_DIR.
 --selection <params>                 Define file selection for listing/restoring.
 -r, --restore <archive>              Restore archive.
@@ -80,7 +81,7 @@ Creates an INCR archive using the latest suitable archive in the chain as its re
 
 #### `-d`, `--backup-definition <name>`
 
-Restricts the operation to one file from `BACKUP.D_DIR`. Definition names are validated before use; `--allow-unsafe-definition-names` bypasses that validation for legacy names.
+Restricts the operation to one file from `BACKUP.D_DIR`. Definition names are validated before use; `--allow-unsafe-definition-names` bypasses that validation for legacy names. It is not required with `--verify-archive`, where the definition is inferred from the archive filename; if supplied, it must match the inferred name.
 
 #### `--alternate-reference-archive <archive>`
 
@@ -105,6 +106,14 @@ Lists archives in `BACKUP_DIR`. An optional value filters by archive-name prefix
 #### `--list-contents <archive>`
 
 Lists the contents of the named archive. `--selection` can restrict which archive entries DAR displays.
+
+#### `--verify-archive <archive>`
+
+Runs `dar -t` archive integrity verification and the configured restore tests against an existing FULL, DIFF, or INCR archive without creating a new backup. The argument may be an archive base path or a basename under `BACKUP_DIR`; it must not include a `.N.dar` or PAR2 suffix.
+
+The backup definition is inferred from the standard archive filename `<definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>` and matched to one file in `BACKUP.D_DIR`. `-d` is therefore unnecessary and is rejected when it conflicts with the inferred name. Normal preflight checks and the per-config instance lock are applied, and `TEST_RESTORE_DIR` is cleaned unless `--do-not-compare` is also supplied.
+
+The command returns `0` when archive integrity and the executed restore comparisons pass, `2` when they pass with a partial-coverage warning, and `1` when argument resolution, archive integrity, extraction, or comparison fails. It does not write a `backup_runs` row or `restore_test_samples` rows.
 
 #### `--list-definitions`
 
@@ -200,11 +209,11 @@ Prints the installed version and license information, then exits before loading 
 ### Dar-backup exit codes
 
 - 0: Success.
-- 1: Error (backup/restore/preflight failure).
+- 1: Error (backup/restore/archive-verification/preflight failure).
   - includes DAR exit code 4: DAR aborted after a prompt, signal, or user response;
     any resulting archive is treated as incomplete and is not added to the PITR catalog
   - includes an invalid backup-definition name (see [naming rules](config-reference.md#backup-definition-example)) — as of v2-1.1.10 this is `rc=1` whether the invalid name was given explicitly via `-d` or found while scanning `BACKUP.D_DIR` for an all-definitions run; previously the latter case was only a warning (`rc=2`)
-- 2: Warning or skipped (restore test failed, PAR2 storage was unavailable after a verified backup, or the backup archive already exists). A missing PAR2 mount records `WARNING` with `PAR2_PREFLIGHT_FAILED`; a skipped backup records `SKIPPED` with `ALREADY_CURRENT`. A configured backup or manager mount mismatch is instead a `PREFLIGHT_FAILED` failure.
+- 2: Warning or skipped (partial restore-test slice coverage, PAR2 storage was unavailable after a verified backup, or the backup archive already exists). A missing PAR2 mount records `WARNING` with `PAR2_PREFLIGHT_FAILED`; a skipped backup records `SKIPPED` with `ALREADY_CURRENT`. A configured backup or manager mount mismatch is instead a `PREFLIGHT_FAILED` failure.
 - 127: Typically an error during startup, file or config value missing
   - if the `dar -t` test fails, exit code 1 is emitted
   - restore tests could fail if the source file has changed after the backup

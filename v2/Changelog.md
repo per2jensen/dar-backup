@@ -6,6 +6,7 @@ For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
 ### Added
 
+- **Existing-archive verification CLI** (`dar_backup.py`, `test_dar_backup_verify_archive.py`, `test_verify_archive_cli_real.py`, `doc/cli-reference.md`, `doc/troubleshooting.md`) — `dar-backup --verify-archive <archive>` runs `dar -t` and the configured restore tests against an existing FULL, DIFF, or INCR archive. It accepts an archive base path or a basename under `BACKUP_DIR`, rejects slice/PAR2 suffixes, infers the backup definition from the standard archive filename without requiring `-d`, applies normal preflight checks and the per-config instance lock, and returns `0` for a full pass, `2` for a partial-coverage warning, or `1` for failure. Standalone verification does not fabricate a `backup_runs` row or write `restore_test_samples` rows.
 - The dashboard now includes a companion restore-test view with overview filter parity, per-backup sample limits, clickable RESTORE/Backup-overview links in both directions, focused single-backup URLs with full escaped diagnostics, defensive empty states, and `dar-backup-dashboard --view restore-tests`
 - Dashboard definition and backup-type filters now return cleanly to `--all--` on Refresh without restoring stale definition state from the URL
 - Dashboard From/To filters now use inclusive local calendar dates and no longer drop whole-day selections because a time component was left blank

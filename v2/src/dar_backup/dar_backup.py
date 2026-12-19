@@ -1467,6 +1467,183 @@ def verify(
     )
 
 
+def _find_backup_definition_file(
+    definition_name: str,
+    backup_d_dir: str,
+    *,
+    allow_unsafe: bool = False,
+) -> str:
+    """Return the unique backup-definition file matching a normalized name.
+
+    Args:
+        definition_name: Definition name inferred from an archive basename.
+        backup_d_dir: Directory containing backup definition files.
+        allow_unsafe: Whether legacy unsafe definition names are accepted.
+
+    Returns:
+        Full path to the uniquely matching backup-definition file.
+
+    Raises:
+        ValueError: If the name or directory is invalid, the name is unsafe
+            without opt-in, or zero or multiple definition files match.
+    """
+    if not isinstance(definition_name, str) or not definition_name.strip():
+        raise ValueError("definition_name must not be empty")
+    if not isinstance(backup_d_dir, str) or not backup_d_dir.strip():
+        raise ValueError("backup_d_dir must not be empty")
+    if not os.path.isdir(backup_d_dir):
+        raise ValueError(f"Backup definition directory does not exist: {backup_d_dir}")
+
+    normalized_name = _normalize_backup_definition_name(
+        definition_name,
+        allow_unsafe=allow_unsafe,
+    )
+    if normalized_name is None:
+        raise ValueError(
+            f"Archive infers backup definition '{definition_name}', which is unsafe "
+            f"({_BACKUP_DEFINITION_RULES}); use {_BACKUP_DEFINITION_OPT_OUT}"
+        )
+
+    matches: list[str] = []
+    for root, directories, files in os.walk(backup_d_dir):
+        directories.sort()
+        for filename in sorted(files):
+            candidate = os.path.join(root, filename)
+            if not os.path.isfile(candidate):
+                continue
+            if (
+                _normalize_backup_definition_name(
+                    filename,
+                    allow_unsafe=allow_unsafe,
+                )
+                == normalized_name
+            ):
+                matches.append(candidate)
+
+    if not matches:
+        raise ValueError(
+            f"Backup definition '{definition_name}' inferred from the archive was "
+            f"not found in '{backup_d_dir}'"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"Backup definition '{definition_name}' is ambiguous in "
+            f"'{backup_d_dir}': {', '.join(matches)}"
+        )
+    return matches[0]
+
+
+def _resolve_verify_archive_target(
+    archive: str,
+    config_settings: ConfigSettings,
+    *,
+    allow_unsafe_definition_names: bool = False,
+) -> tuple[str, str, str]:
+    """Resolve an existing archive base path and its inferred definition file.
+
+    Args:
+        archive: Archive base path or basename below ``BACKUP_DIR``.
+        config_settings: Active dar-backup configuration.
+        allow_unsafe_definition_names: Whether legacy unsafe definition names
+            are accepted during definition-file lookup.
+
+    Returns:
+        A tuple containing the absolute archive base path, the definition name
+        encoded in the archive basename, and the matching definition file path.
+
+    Raises:
+        ValueError: If the archive argument is empty, suffixed, unparseable,
+            missing, or cannot be matched to one backup definition.
+    """
+    if not isinstance(archive, str) or not archive.strip():
+        raise ValueError("archive to verify must not be empty")
+    if not isinstance(config_settings.backup_dir, str) or not config_settings.backup_dir.strip():
+        raise ValueError("BACKUP_DIR must not be empty")
+
+    expanded_archive = os.path.expanduser(os.path.expandvars(archive.strip()))
+    if os.path.dirname(expanded_archive):
+        archive_base = os.path.abspath(expanded_archive)
+    else:
+        archive_base = os.path.abspath(
+            os.path.join(config_settings.backup_dir, expanded_archive)
+        )
+
+    archive_name = os.path.basename(archive_base)
+    if re.search(r"(?:\.\d+)?\.dar(?:\.|$)|\.par2(?:\.|$)", archive_name):
+        raise ValueError(
+            "Expected an archive base path without a slice or PAR2 suffix, "
+            f"got: '{archive}'"
+        )
+
+    parsed = ArchiveName.parse(archive_name)
+    if parsed is None:
+        raise ValueError(
+            f"Cannot infer a backup definition from archive name '{archive_name}'. "
+            "Expected <definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>."
+        )
+    if not archive_exists(archive_base):
+        raise ValueError(
+            f"DAR archive not found: '{archive_base}.1.dar' does not exist"
+        )
+
+    definition_path = _find_backup_definition_file(
+        parsed.definition,
+        config_settings.backup_d_dir,
+        allow_unsafe=allow_unsafe_definition_names,
+    )
+    return archive_base, parsed.definition, definition_path
+
+
+def _run_verify_archive(
+    args: argparse.Namespace,
+    config_settings: ConfigSettings,
+    archive_base: str,
+    backup_definition_path: str,
+) -> list[tuple[str, int]]:
+    """Run integrity and restore-test verification for an existing archive.
+
+    Args:
+        args: Parsed CLI arguments.
+        config_settings: Active dar-backup configuration.
+        archive_base: Archive base path without a slice suffix.
+        backup_definition_path: Backup-definition file used to locate source
+            files for restore comparison.
+
+    Returns:
+        Result messages and exit codes in the same form used by backup runs.
+
+    Raises:
+        BackupError: If archive integrity or verification setup fails.
+    """
+    if not archive_base:
+        raise ValueError("archive_base must not be empty")
+    if not backup_definition_path:
+        raise ValueError("backup_definition_path must not be empty")
+
+    verify_result = verify(
+        args,
+        archive_base,
+        backup_definition_path,
+        config_settings,
+    )
+    if not verify_result:
+        message = f"Archive verification failed for '{archive_base}'."
+        logger.error(message)
+        return [(message, 1)]
+
+    logger.info(
+        "Archive verification result: restore_test_passed=%s files_verified=%d",
+        verify_result.restore_test_passed,
+        verify_result.files_verified,
+    )
+    if verify_result.warning_message is not None:
+        logger.info("Archive verification completed with a warning.")
+        return [(verify_result.warning_message, 2)]
+
+    logger.info("Archive verification completed successfully.")
+    return []
+
+
 
 def _parse_restore_selection(selection: Optional[str]) -> List[str]:
     """Parse direct-restore selection options and reject control injection.
@@ -3134,13 +3311,17 @@ def should_clean_restore_test_directory(args: argparse.Namespace, config_setting
         config_settings: Active configuration settings.
 
     Returns:
-        True only for backup verification or ordinary restores that use the
-        configured disposable test restore directory.
+        True for backup verification, existing-archive verification with
+        restore testing enabled, or ordinary restores that use the configured
+        disposable test restore directory.
     """
     if getattr(args, "overwrite_restore_target", False):
         return False
 
     if args.full_backup or args.differential_backup or args.incremental_backup:
+        return not getattr(args, "do_not_compare", False)
+
+    if getattr(args, "verify_archive", None):
         return not getattr(args, "do_not_compare", False)
 
     if args.restore:
@@ -3157,6 +3338,7 @@ def _print_completion_status(
     final_exit_code: int,
     backup_statuses: list[str],
     verbose: bool,
+    archive_verified: bool = False,
 ) -> None:
     """Print the final operational status when verbose output is enabled.
 
@@ -3164,6 +3346,8 @@ def _print_completion_status(
         final_exit_code: Final dar-backup process exit code.
         backup_statuses: Per-definition backup outcomes for this invocation.
         verbose: Whether terminal status output is enabled.
+        archive_verified: Whether this invocation was standalone archive
+            verification rather than a backup run.
 
     Returns:
         None.
@@ -3214,6 +3398,10 @@ def _print_completion_status(
 
     if final_exit_code == 2:
         print("Warnings encountered")
+        return
+
+    if archive_verified:
+        print("Success: archive verification completed")
         return
 
     print("Success: all backups completed")
@@ -3267,6 +3455,13 @@ def main() -> None:
         help="List available archives.",
     ).completer = list_archive_completer  # type: ignore[attr-defined]
     parser.add_argument('--list-contents', help="List the contents of the specified archive.").completer = list_archive_completer  # type: ignore[attr-defined]
+    parser.add_argument(
+        '--verify-archive',
+        type=str,
+        metavar='ARCHIVE',
+        help="Verify an existing FULL, DIFF, or INCR archive and run configured restore tests. "
+             "The backup definition is inferred from the archive name.",
+    ).completer = list_archive_completer  # type: ignore[attr-defined]
     parser.add_argument('--list-definitions', action='store_true', help="List available backup definitions from BACKUP.D_DIR.")
     parser.add_argument(
         '--allow-unsafe-definition-names',
@@ -3330,6 +3525,8 @@ def main() -> None:
     # Ensure new flags are present when parse_args is mocked in tests
     if not hasattr(args, "preflight_check"):
         args.preflight_check = False
+    if not hasattr(args, "verify_archive"):
+        args.verify_archive = None
     if not hasattr(args, "list_definitions"):
         args.list_definitions = False
     if not hasattr(args, "allow_unsafe_definition_names"):
@@ -3348,6 +3545,7 @@ def main() -> None:
         args.doc = None
     if not hasattr(args, "doc_pretty"):
         args.doc_pretty = None
+    is_verify_archive_run = bool(args.verify_archive)
 
     if args.version:
         show_version()
@@ -3427,6 +3625,27 @@ def main() -> None:
             "--force-unsafe-restore-target is restricted to root (effective uid 0), exiting"
         )
         exit(1)
+    if is_verify_archive_run:
+        conflicting_operations = [
+            option
+            for enabled, option in (
+                (args.full_backup, "--full-backup"),
+                (args.differential_backup, "--differential-backup"),
+                (args.incremental_backup, "--incremental-backup"),
+                (args.list, "--list"),
+                (args.list_contents, "--list-contents"),
+                (args.restore, "--restore"),
+            )
+            if enabled
+        ]
+        if conflicting_operations:
+            msg = (
+                "--verify-archive cannot be combined with "
+                f"{', '.join(conflicting_operations)}"
+            )
+            logger.error(msg)
+            print(msg, file=stderr)
+            exit(1)
 
     try:
         validate_required_directories(config_settings)
@@ -3471,6 +3690,41 @@ def main() -> None:
     if args.preflight_check:
         exit(0)
 
+    verify_archive_path: Optional[str] = None
+    verify_archive_definition_name: Optional[str] = None
+    verify_archive_definition_path: Optional[str] = None
+    if is_verify_archive_run:
+        try:
+            (
+                verify_archive_path,
+                verify_archive_definition_name,
+                verify_archive_definition_path,
+            ) = _resolve_verify_archive_target(
+                args.verify_archive,
+                config_settings,
+                allow_unsafe_definition_names=args.allow_unsafe_definition_names,
+            )
+        except ValueError as exc:
+            msg = f"Cannot verify archive: {exc}"
+            logger.exception(msg)
+            print(msg, file=stderr)
+            exit(1)
+
+        if args.backup_definition:
+            explicit_definition = _normalize_backup_definition_name(
+                args.backup_definition,
+                allow_unsafe=args.allow_unsafe_definition_names,
+            )
+            if explicit_definition != verify_archive_definition_name:
+                msg = (
+                    f"Backup definition '{args.backup_definition}' does not match "
+                    f"the definition '{verify_archive_definition_name}' inferred "
+                    f"from archive '{os.path.basename(verify_archive_path)}'"
+                )
+                logger.error(msg)
+                print(msg, file=stderr)
+                exit(1)
+
     if should_clean_restore_test_directory(args, config_settings):
         clean_restore_test_directory(config_settings)
 
@@ -3512,6 +3766,8 @@ def main() -> None:
                 operation = "DIFF backup"
             elif args.incremental_backup:
                 operation = "INCR backup"
+            elif is_verify_archive_run:
+                operation = "verify archive"
             elif args.list:
                 operation = "list archives"
             elif args.list_contents:
@@ -3545,6 +3801,10 @@ def main() -> None:
         start_msgs.append(('Script directory:', os.path.abspath(file_dir)))
         start_msgs.append(('Config file:', os.path.abspath(args.config_file)))
         start_msgs.append((".darrc location:", args.darrc))
+        if verify_archive_path is not None:
+            start_msgs.append(("Verify archive:", verify_archive_path))
+        if verify_archive_definition_name is not None:
+            start_msgs.append(("Inferred definition:", verify_archive_definition_name))
 
         restore_dir = args.restore_dir if args.restore_dir else config_settings.test_restore_dir
         if args.verbose:
@@ -3583,7 +3843,7 @@ def main() -> None:
 
 
         # --- Instance lock: one backup run per config at a time ---
-        if is_backup_run:
+        if is_backup_run or is_verify_archive_run:
             try:
                 instance_lock = acquire_instance_lock(
                     args.config_file,
@@ -3591,10 +3851,17 @@ def main() -> None:
                 )
                 logger.debug("Lock acquired: %s (pid %d)", instance_lock.path, os.getpid())
             except InstanceLockHeldError as exc:
-                _bt  = "FULL" if args.full_backup else "DIFF" if args.differential_backup else "INCR"
-                _err = RuntimeError(str(exc))
-                logger.exception(str(_err))
-                _record_prereq_failure(args, config_settings, [], _err, _bt, run_id=run_id)
+                if is_backup_run:
+                    _bt  = "FULL" if args.full_backup else "DIFF" if args.differential_backup else "INCR"
+                    _err = RuntimeError(str(exc))
+                    logger.exception(str(_err))
+                    _record_prereq_failure(args, config_settings, [], _err, _bt, run_id=run_id)
+                else:
+                    logger.exception(
+                        "Cannot acquire the dar-backup instance lock for '%s'",
+                        args.config_file,
+                    )
+                    print(f"Cannot acquire the dar-backup instance lock: {exc}", file=stderr)
                 exit(1)
             except InstanceLockError as exc:
                 logger.exception("Cannot acquire the dar-backup instance lock")
@@ -3617,13 +3884,35 @@ def main() -> None:
         )
 
         if prereq_failed is not None:
-            backup_type = (
-                "FULL" if args.full_backup
-                else "DIFF" if args.differential_backup
-                else "INCR" if args.incremental_backup
-                else "FULL"
+            if not is_verify_archive_run:
+                backup_type = (
+                    "FULL" if args.full_backup
+                    else "DIFF" if args.differential_backup
+                    else "INCR" if args.incremental_backup
+                    else "FULL"
+                )
+                _record_prereq_failure(args, config_settings, stats, prereq_failed, backup_type, run_id=run_id)
+        elif is_verify_archive_run:
+            assert verify_archive_path is not None  # noqa: S101 -- resolved above
+            assert verify_archive_definition_path is not None  # noqa: S101 -- resolved above
+            logger.info(
+                "Verifying existing archive '%s' with backup definition '%s'",
+                verify_archive_path,
+                verify_archive_definition_path,
             )
-            _record_prereq_failure(args, config_settings, stats, prereq_failed, backup_type, run_id=run_id)
+            try:
+                results.extend(
+                    _run_verify_archive(
+                        args,
+                        config_settings,
+                        verify_archive_path,
+                        verify_archive_definition_path,
+                    )
+                )
+            except BackupError as exc:
+                msg = f"Archive verification failed for '{verify_archive_path}': {exc}"
+                logger.error(msg, exc_info=True)
+                results.append((msg, 1))
         elif args.list:
             list_filter = args.backup_definition
             if isinstance(args.list, str):
@@ -3759,6 +4048,7 @@ def main() -> None:
         final_exit_code=final_exit_code,
         backup_statuses=completion_statuses,
         verbose=args.verbose,
+        archive_verified=is_verify_archive_run,
     )
     if final_exit_code > 0:
         exit(final_exit_code)

@@ -345,6 +345,19 @@ Review the named settings in the active configuration. Expanding the size range
 or narrowing an exclusion can make a file eligible, but may increase restore-test
 runtime and temporary disk usage.
 
+To rerun restore testing on an existing archive without creating another backup,
+use the archive base name or full base path:
+
+```bash
+dar-backup --verify-archive media-files_DIFF_2026-12-19 \
+  --verbose \
+  --log-stdout
+```
+
+The backup definition is inferred from the archive filename, so `-d` is not
+required. This command still compares restored files with the current live
+source tree, so legitimate post-backup changes can cause comparison failures.
+
 If no valid saved file in the entire archive is eligible, there is no restore
 candidate to test. This is recorded as `SUCCESS`: `dar -t` integrity has passed,
 restore testing is marked not attempted, and catalogue registration and PAR2
