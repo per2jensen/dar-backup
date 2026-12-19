@@ -134,7 +134,8 @@ class VerifyResult:
         verified_slice_numbers: Exact predicted slice numbers with verified files.
         file_evidence: Per-selected-file extraction and comparison evidence.
         warning_message: Operator-facing warning when archive integrity passed
-            but restore testing was not applicable.
+            but restore testing was not applicable or had partial slice
+            coverage.
     """
 
     passed: bool                         # overall result; False if restore-compare failed
@@ -967,6 +968,7 @@ def verify(
     slice_map: dict[str, frozenset[int]] = {}
     coverage: Optional[RestoreTestSliceCoverage] = None
     coverage_required_slices: frozenset[int] = frozenset()
+    coverage_warning_message: Optional[str] = None
     size_lookup: dict[str, str] = {}
     slice_inventory = None
     if cover_slices:
@@ -1148,16 +1150,12 @@ def verify(
                                 f"affect unavailable slice(s) {affected}"
                             )
                         message += (
-                            ". Archive integrity passed; restore testing was not run, "
-                            "and catalogue registration and PAR2 generation will continue."
+                            ". Archive integrity passed; restore testing is limited "
+                            "to eligible files and cannot cover these unavailable "
+                            "slice(s)."
                         )
+                        coverage_warning_message = message
                         logger.warning(message)
-                        return VerifyResult(
-                            passed=True,
-                            restore_test_passed=None,
-                            files_verified=0,
-                            warning_message=message,
-                        )
                     files.extend(coverage.additional_files)
                     slice_map = catalog_index.get_selected_slice_map(files)
                     logger.info(
@@ -1212,7 +1210,12 @@ def verify(
         logger.info(
             "No files eligible for verification after size and restore-test filters, skipping"
         )
-        return VerifyResult(passed=True, restore_test_passed=None, files_verified=0)
+        return VerifyResult(
+            passed=True,
+            restore_test_passed=None,
+            files_verified=0,
+            warning_message=coverage_warning_message,
+        )
 
     # find Root path in backup definition
     root_path = get_backup_definition_root(backup_definition)
@@ -1434,7 +1437,7 @@ def verify(
             extracted_slices.update(slice_map.get(extracted_path.lstrip("/"), frozenset()))
         for verified_path in verified_files:
             verified_slices.update(slice_map.get(verified_path.lstrip("/"), frozenset()))
-        missing_verified_slices = set(coverage.data_slices) - verified_slices
+        missing_verified_slices = set(coverage.covered_slices) - verified_slices
         logger.info(
             "Restore-test slice evidence: data-bearing=%d predicted=%d extracted=%d verified=%d",
             len(coverage.data_slices),
@@ -1460,6 +1463,7 @@ def verify(
         extracted_slice_numbers=tuple(sorted(extracted_slices)),
         verified_slice_numbers=tuple(sorted(verified_slices)),
         file_evidence=tuple(file_evidence),
+        warning_message=coverage_warning_message,
     )
 
 

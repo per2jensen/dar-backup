@@ -581,8 +581,8 @@ def test_perform_backup_records_restoretest_skip_success_and_continues(env):
     assert captured_metrics[0]["par2_passed"] == 1
 
 
-def test_perform_backup_records_restoretest_coverage_warning_and_continues(env):
-    """A restore-coverage gap warns but does not fail a verified archive.
+def test_perform_backup_records_partial_restoretest_success_and_continues(env):
+    """Record a passed partial restore test as a warning without failing.
 
     Args:
         env: Isolated backup test environment fixture.
@@ -608,7 +608,9 @@ def test_perform_backup_records_restoretest_coverage_warning_and_continues(env):
 
     warning_message = (
         "RESTORETEST_COVER_SLICES could not cover data-bearing slice(s) 4: "
-        "no eligible file remained after restore-test filtering."
+        "no eligible file remained after restore-test filtering. Archive integrity "
+        "passed; restore testing is limited to eligible files and cannot cover "
+        "these unavailable slice(s)."
     )
     completion_statuses: list[str] = []
     captured_metrics: list[dict] = []
@@ -629,8 +631,8 @@ def test_perform_backup_records_restoretest_coverage_warning_and_continues(env):
         "dar_backup.dar_backup.verify",
         return_value=VerifyResult(
             passed=True,
-            restore_test_passed=None,
-            files_verified=0,
+            restore_test_passed=True,
+            files_verified=2,
             warning_message=warning_message,
         ),
     ), patch(
@@ -673,8 +675,8 @@ def test_perform_backup_records_restoretest_coverage_warning_and_continues(env):
     assert captured_metrics[0]["status"] == "WARNING"
     assert captured_metrics[0]["failed_phase"] is None
     assert captured_metrics[0]["verify_passed"] == 1
-    assert captured_metrics[0]["restore_test_passed"] is None
-    assert captured_metrics[0]["files_verified"] is None
+    assert captured_metrics[0]["restore_test_passed"] == 1
+    assert captured_metrics[0]["files_verified"] == 2
     assert captured_metrics[0]["catalog_updated"] == 1
     assert captured_metrics[0]["par2_passed"] == 1
     assert captured_metrics[0]["error_summary"] == warning_message

@@ -788,11 +788,11 @@ def test_verify_failed_batch_falls_back_to_successful_individual_restores(
     assert all(item.metadata_matched is True for item in result.file_evidence)
 
 
-def test_verify_slice_coverage_warns_when_slice_has_only_oversized_file(
+def test_verify_slice_coverage_restores_eligible_file_when_other_slice_is_oversized(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Warn without failing the backup when filters exclude a data slice.
+    """Restore eligible files while warning about a filter-excluded slice.
 
     Args:
         tmp_path: Isolated filesystem directory provided by pytest.
@@ -818,12 +818,24 @@ def test_verify_slice_coverage_warns_when_slice_has_only_oversized_file(
     with caplog.at_level(logging.WARNING):
         result = _run_verify_with_real_runner(args, config, archive_path, backup_definition)
 
+    data_slices = _read_real_data_slices(archive_path)
+    unavailable_slices = data_slices - set(result.verified_slice_numbers)
+
     assert result.passed is True
-    assert result.restore_test_passed is None
-    assert result.files_verified == 0
+    assert result.restore_test_passed is True
+    assert result.files_verified == 1
+    assert result.predicted_slice_numbers == result.extracted_slice_numbers
+    assert result.predicted_slice_numbers == result.verified_slice_numbers
+    assert set(result.verified_slice_numbers) < data_slices
+    assert {item.path for item in result.file_evidence} == {"eligible.bin"}
+    assert all(item.content_matched is True for item in result.file_evidence)
+    assert all(item.metadata_matched is True for item in result.file_evidence)
+    assert not (Path(config.test_restore_dir) / "oversized.bin").exists()
     message = result.warning_message
     assert message is not None
     assert "could not cover data-bearing slice" in message
+    assert ", ".join(str(number) for number in sorted(unavailable_slices)) in message
+    assert "restore testing is limited to eligible files" in message
     assert "MIN_SIZE_VERIFICATION_MB=0" in message
     assert "MAX_SIZE_VERIFICATION_MB=1" in message
     assert "inclusive size range" in message
@@ -882,13 +894,15 @@ def test_verify_slice_coverage_succeeds_when_no_files_are_eligible(
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
-def test_verify_slice_coverage_warns_when_prefix_excludes_data_slices(
+def test_verify_slice_coverage_restores_eligible_file_when_prefix_excludes_other_slice(
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Warn when a prefix filter removes the only file for some data slices.
+    """Restore eligible files while warning about prefix-excluded slices.
 
     Args:
         tmp_path: Isolated filesystem directory provided by pytest.
+        caplog: Pytest log capture fixture.
 
     Returns:
         None.
@@ -909,17 +923,80 @@ def test_verify_slice_coverage_warns_when_prefix_excludes_data_slices(
     )
     config.restoretest_exclude_prefixes = ["excluded/"]
 
+    with caplog.at_level(logging.WARNING):
+        result = _run_verify_with_real_runner(
+            args,
+            config,
+            archive_path,
+            backup_definition,
+        )
+
+    data_slices = _read_real_data_slices(archive_path)
+    unavailable_slices = data_slices - set(result.verified_slice_numbers)
+
+    assert result.passed is True
+    assert result.restore_test_passed is True
+    assert result.files_verified == 1
+    assert result.predicted_slice_numbers == result.extracted_slice_numbers
+    assert result.predicted_slice_numbers == result.verified_slice_numbers
+    assert set(result.verified_slice_numbers) < data_slices
+    assert {item.path for item in result.file_evidence} == {"eligible.bin"}
+    assert all(item.content_matched is True for item in result.file_evidence)
+    assert not (Path(config.test_restore_dir) / "excluded" / "only.bin").exists()
+    assert result.warning_message is not None
+    assert "could not cover data-bearing slice" in result.warning_message
+    assert ", ".join(str(number) for number in sorted(unavailable_slices)) in result.warning_message
+    assert any(
+        record.levelno == logging.WARNING
+        and record.getMessage() == result.warning_message
+        for record in caplog.records
+    )
+
+
+def test_verify_partial_slice_coverage_fails_on_eligible_content_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Fail verification when an eligible file mismatches despite a coverage gap.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    source_dir = tmp_path / "source"
+    excluded_dir = source_dir / "excluded"
+    excluded_dir.mkdir(parents=True)
+    eligible = source_dir / "eligible.bin"
+    eligible.write_bytes(b"E" * 1024)
+    (excluded_dir / "only.bin").write_bytes(b"X" * (8 * 1024))
+    archive_path = tmp_path / "archive"
+    _create_archive(source_dir, archive_path)
+    args, config, backup_definition = _verification_inputs(
+        tmp_path,
+        source_dir,
+        archive_path,
+        max_size_mb=20,
+        percentage=None,
+    )
+    config.restoretest_exclude_prefixes = ["excluded/"]
+    eligible.write_bytes(b"M" * 1024)
+
     result = _run_verify_with_real_runner(
         args,
         config,
         archive_path,
         backup_definition,
     )
-    assert result.passed is True
-    assert result.restore_test_passed is None
-    assert result.files_verified == 0
+
+    assert result.passed is False
+    assert result.restore_test_passed is False
+    assert result.files_verified == 1
+    assert {item.path for item in result.file_evidence} == {"eligible.bin"}
+    assert result.file_evidence[0].content_matched is False
     assert result.warning_message is not None
     assert "could not cover data-bearing slice" in result.warning_message
+    assert not (Path(config.test_restore_dir) / "excluded" / "only.bin").exists()
 
 
 def test_verify_slice_coverage_warns_on_non_contiguous_slice_filenames(

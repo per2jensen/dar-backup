@@ -5,15 +5,6 @@ High-level release summary. For detailed per-release notes see [v2/Changelog.md]
 
 ## v2-1.1.13 - not released
 
-### Added
-
-- The dashboard now includes a companion restore-test view with overview filter parity, per-backup sample limits, clickable RESTORE/Backup-overview links in both directions, focused single-backup URLs with full escaped diagnostics, defensive empty states, and `dar-backup-dashboard --view restore-tests`
-- Dashboard definition and backup-type filters now return cleanly to `--all--` on Refresh without restoring stale definition state from the URL
-- Dashboard From/To filters now use inclusive local calendar dates and no longer drop whole-day selections because a time component was left blank
-- Restore-test coverage gaps no longer fail an otherwise verified backup: they record a `WARNING`, continue catalogue/PAR2 work, and appear as neutral `NOT RUN` on the restore-test dashboard while the backup overview retains genuine pipeline failures
-- `--do-not-compare` help and documentation now state that it skips the entire restore-test phase—no sampling, restoration, comparison, or sample metrics—and only runs `dar -t` archive integrity verification
-- scripts/dar-diff-size.sh prints a diff between two archives, useful when wondering   about archive sizes
-
 ## v2-1.1.12 - 2026-11-12
 
 - Optional mount identity checks protect backup and separate manager/PAR2 destinations from writes to exposed underlying directories. Required backup/catalog mismatches record `PREFLIGHT_FAILED`; unavailable PAR2 storage preserves the verified backup as `WARNING` with `PAR2_PREFLIGHT_FAILED`; genuine current-archive skips carry `ALREADY_CURRENT`

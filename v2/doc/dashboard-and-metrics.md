@@ -498,7 +498,9 @@ the sample table directly.
 `CONTENT_MISMATCH`, `METADATA_MISMATCH`, `SOURCE_MISSING`,
 `RESTORED_MISSING`, `PERMISSION_ERROR`, and `UNKNOWN_ERROR`. A run with no
 eligible candidates has no sample rows and records `restore_test_passed` as
-NULL; its warning is retained in `error_summary`.
+NULL. A run with filter-created partial slice coverage still writes sample rows
+and records the restore comparison outcome while retaining the coverage warning
+in `error_summary`.
 
 ---
 

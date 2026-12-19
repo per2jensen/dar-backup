@@ -3,7 +3,21 @@
 
 For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
-## v2-1.1.12 - not released
+
+### Added
+
+- The dashboard now includes a companion restore-test view with overview filter parity, per-backup sample limits, clickable RESTORE/Backup-overview links in both directions, focused single-backup URLs with full escaped diagnostics, defensive empty states, and `dar-backup-dashboard --view restore-tests`
+- Dashboard definition and backup-type filters now return cleanly to `--all--` on Refresh without restoring stale definition state from the URL
+- Dashboard From/To filters now use inclusive local calendar dates and no longer drop whole-day selections because a time component was left blank
+- Restore-test coverage gaps no longer fail an otherwise verified backup: they record a `WARNING`, continue catalogue/PAR2 work, and appear as neutral `NOT RUN` on the restore-test dashboard while the backup overview retains genuine pipeline failures
+- `--do-not-compare` help and documentation now state that it skips the entire restore-test phase—no sampling, restoration, comparison, or sample metrics—and only runs `dar -t` archive integrity verification
+- scripts/dar-diff-size.sh prints a diff between two archives, useful when wondering   about archive sizes
+
+### Fixed
+
+- **Partial restore-test coverage no longer skips all restore tests** (`dar_backup.py`, `test_restoretest_sampling_real.py`, `test_dar_backup.py`, `doc/config-reference.md`, `doc/troubleshooting.md`, `doc/dashboard-and-metrics.md`) — when configured size or exclusion filters reject every file that could exercise a data-bearing slice, that slice is unavailable to restore testing even though its data remains present and passes `dar -t` archive integrity verification. dar-backup now continues with the percentage sample and adds eligible files for every reachable slice. The resulting partial coverage produces a non-fatal `WARNING` while `restore_test_passed` and `files_verified` reflect the files actually restored and compared; the overall backup remains `WARNING` because coverage is partial. Any selected-file comparison failure or failure to verify a reachable slice remains `FAILURE`, and the existing zero-eligible `SUCCESS`/not-attempted behavior is unchanged.
+
+## v2-1.1.12 - 2026-11-12
 
 ### Added
 

@@ -23,7 +23,7 @@ NO_FILES_VERIFICATION = 5        # must be >= 1; 0 makes restore tests vacuously
 # If RESTORETEST_PERCENT is absent, the existing fixed-count behaviour is unchanged.
 # RESTORETEST_PERCENT = 0.1       # > 0 and <= 100
 # RESTORETEST_MAX_FILES = 100     # percentage-sample cap; must be >= NO_FILES_VERIFICATION
-# RESTORETEST_COVER_SLICES = false # add files needed to cover every data-bearing slice
+# RESTORETEST_COVER_SLICES = false # add files needed to cover every reachable data-bearing slice
 # timeout in seconds for backup, test, restore and par2 operations
 # The author has such `dar` tasks running for 10-15 hours on the yearly backups, so a value of 24 hours is used.
 # If a timeout is not specified when using the util.run_command(), a default timeout of 30 secs is used.
@@ -115,11 +115,15 @@ eligible files whose stored data collectively covers every slice containing
 regular-file data. Archive-only metadata and catalogue slices remain covered by
 the normal `dar -t` integrity test. If a data-bearing slice can only be reached
 through files rejected by the configured size or exclusion filters while other
-eligible files exist, restore testing is recorded as not run instead of
-silently claiming full coverage. After `dar -t` archive integrity passes, the
-backup records a non-fatal `WARNING`, leaves `restore_test_passed` unset, and
-continues catalogue registration and PAR2 generation. The warning identifies
-the uncovered slice numbers, prints the configured inclusive
+eligible files exist, the filters remain authoritative. dar-backup still runs
+the percentage sample and adds eligible files for every reachable data-bearing
+slice; it cannot cover the unavailable slices. After `dar -t` archive integrity
+passes, the backup records a non-fatal slice-coverage `WARNING`, records the
+actual restore comparison outcome (`restore_test_passed = 1` when every selected
+file and every reachable data slice verifies), and continues catalogue
+registration and PAR2 generation. Because coverage is partial, the overall
+backup remains `WARNING`. The warning identifies the uncovered slice numbers,
+prints the configured inclusive
 `MIN_SIZE_VERIFICATION_MB` through `MAX_SIZE_VERIFICATION_MB` range, and notes
 that `RESTORETEST_EXCLUDE_*` filters also apply. If no valid saved file in the
 entire archive is eligible, restore testing is not applicable: the run records a
@@ -147,11 +151,11 @@ When either option is enabled, selected files are extracted in batches of at mos
 path so individual failures remain diagnosable. Slice reporting distinguishes
 predicted coverage from files selected through `-Tslicing`, extraction coverage
 from files that actually appeared in the restore target, and verified coverage
-from files whose contents and configured metadata matched. Full verified coverage
-is required before claiming a positive restore-test result when
-`RESTORETEST_COVER_SLICES` is enabled; coverage gaps remain visible as
-`restore_test_passed=NULL` warnings instead of being reported as a pass or a
-backup failure.
+from files whose contents and configured metadata matched. When
+`RESTORETEST_COVER_SLICES` is enabled, verified coverage is required for every
+reachable data slice before claiming a positive restore-test result. A failure
+to extract or verify any selected file, or any slice that eligible files were
+expected to cover, remains a backup `FAILURE`.
 
 ### Instance lock directory
 

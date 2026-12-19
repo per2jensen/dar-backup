@@ -325,15 +325,20 @@ cover data-bearing slices may take the final selection above that cap, but they
 do not bypass the size or exclusion filters.
 
 When `RESTORETEST_COVER_SLICES = true` and the archive passes `dar -t` integrity
-verification, dar-backup still refuses to claim complete slice coverage.
-However, a coverage gap no longer fails the whole backup. Instead, restore
-testing is recorded as not run, the backup is marked `WARNING`, catalogue
-registration and PAR2 generation continue, and the warning log shows the slice
-number(s), the configured inclusive minimum and maximum sizes, and that
-exclusion filters may also be responsible. For example:
+verification, the configured filters remain authoritative. If one or more
+data-bearing slices can only be reached through excluded files while other
+eligible files exist, dar-backup does not skip restore testing altogether. It
+tests the percentage sample, adds eligible files covering every reachable data
+slice, records the restore comparison result, and continues catalogue
+registration and PAR2 generation. The unavailable slices produce a non-fatal
+coverage `WARNING`, so the backup remains `WARNING` when the executed restore
+comparisons pass; `restore_test_passed` is `1`, `files_verified` is populated,
+and the warning log shows the slice number(s), the configured inclusive minimum
+and maximum sizes, and that exclusion filters may also be responsible. For
+example:
 
 ```text
-RESTORETEST_COVER_SLICES could not cover data-bearing slice(s) 4: no eligible file remained after restore-test filtering. The configured inclusive size range is MIN_SIZE_VERIFICATION_MB=1 through MAX_SIZE_VERIFICATION_MB=20; files outside that range, and files matching configured RESTORETEST_EXCLUDE_* filters, are not selected
+RESTORETEST_COVER_SLICES could not cover data-bearing slice(s) 4: no eligible file remained after restore-test filtering. The configured inclusive size range is MIN_SIZE_VERIFICATION_MB=1 through MAX_SIZE_VERIFICATION_MB=20; files outside that range, and files matching configured RESTORETEST_EXCLUDE_* filters, are not selected. Archive integrity passed; restore testing is limited to eligible files and cannot cover these unavailable slice(s).
 ```
 
 Review the named settings in the active configuration. Expanding the size range
@@ -350,7 +355,9 @@ restore comparison.
 
 Archive integrity failures from `dar -t`, and failed file comparisons after a
 restore test actually runs, remain backup `FAILURE`s. Missing or corrupt archive
-slices therefore still fail verification rather than being downgraded.
+slices therefore still fail verification rather than being downgraded. A
+failure to verify any slice that eligible files were expected to cover also
+remains a `FAILURE`, even when unrelated slices are unavailable due to filters.
 
 Without `RESTORETEST_COVER_SLICES`, percentage sampling does not inspect DAR's
 slicing catalogue and therefore makes no per-slice coverage guarantee. If no
