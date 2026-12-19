@@ -116,13 +116,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "pytest>=9.1.1",
+  "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
   "pytest-mock",
   "pytest-timeout>=2.4.0",
   "pytest-json-report",
   "ruff",
-  "mypy>=2.3.1",
+  "mypy>=2.4.1",
   "types-dateparser",
   "wheel>=0.45.1",
   "requests>=2.34.2",
@@ -132,16 +132,16 @@ dev = [
   "h11>=0.16.0",
   "zipp>=4.1.0",
   "anyio>=4.13.0",
-  "pandas>=3.0.6",
+  "pandas>=3.1.0",
   "matplotlib>=3.11.0",
 ]
 
 packaging = [
- "build>=1.2.2",
+ "build>=1.6.1",
  "hatchling>=1.32.4",
  "hatch>=1.18.0",
  "packaging>=26.0",
- "twine>=6.2.0",
+ "twine>=7.0.0",
 ]
 
 [tool.coverage.run]
