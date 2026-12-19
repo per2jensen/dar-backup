@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Static structure tests for v2/src/dar_backup/data/dashboard.html.
+Static structure tests for the bundled dashboard pages and shared assets.
 
 These tests verify that the HTML and inline JavaScript contain the constructs
 required for correct behaviour and graceful degradation — without executing
@@ -29,11 +29,13 @@ pytestmark = pytest.mark.unit
 # ---------------------------------------------------------------------------
 # Load the dashboard HTML once for the whole module
 # ---------------------------------------------------------------------------
-_HTML_PATH = (
-    Path(__file__).parent.parent
-    / "src" / "dar_backup" / "data" / "dashboard.html"
-)
+_DATA_ROOT = Path(__file__).parent.parent / "src" / "dar_backup" / "data"
+_HTML_PATH = _DATA_ROOT / "dashboard.html"
+_COMMON_JS_PATH = _DATA_ROOT / "dashboard-common.js"
+_CSS_PATH = _DATA_ROOT / "dashboard.css"
 _HTML: str = _HTML_PATH.read_text(encoding="utf-8")
+_COMMON_JS: str = _COMMON_JS_PATH.read_text(encoding="utf-8")
+_CSS: str = _CSS_PATH.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +76,11 @@ class _AttrCollector(HTMLParser):
     def inline_js(self) -> str:
         """All inline <script> block content joined."""
         return "\n".join(self.script_blocks)
+
+    @property
+    def all_js(self) -> str:
+        """Shared dashboard JavaScript plus this page's inline script."""
+        return _COMMON_JS + "\n" + self.inline_js
 
 
 @pytest.fixture(scope="module")
@@ -195,39 +202,39 @@ class TestChartJsFailureGuard:
 
     def test_guard_checks_chartjs_failed_flag(self, dom: _AttrCollector) -> None:
         """The _chartjsFailed flag set by onerror must be checked in JS."""
-        assert "_chartjsFailed" in dom.inline_js, (
+        assert "_chartjsFailed" in dom.all_js, (
             "JS does not reference _chartjsFailed — "
             "Chart.js load failure will not be detected at runtime"
         )
 
     def test_guard_checks_typeof_chart(self, dom: _AttrCollector) -> None:
         """typeof Chart === 'undefined' guard handles cases where onerror fires late."""
-        assert "typeof Chart" in dom.inline_js, (
+        assert "typeof Chart" in dom.all_js, (
             "JS does not contain 'typeof Chart' guard — "
             "silent failure if Chart.js loads asynchronously and is still undefined"
         )
 
     def test_guard_hides_section_label(self, dom: _AttrCollector) -> None:
         """The failure path must hide the trends section heading."""
-        assert "trends-section-label" in dom.inline_js, (
+        assert "trends-section-label" in dom.all_js, (
             "JS does not reference trends-section-label — "
             "the section heading will remain visible when Chart.js is absent"
         )
-        assert "display" in dom.inline_js and "none" in dom.inline_js, (
+        assert "display" in dom.all_js and "none" in dom.all_js, (
             "JS degradation path does not set display:none on the section label"
         )
 
     def test_guard_shows_warning_message(self, dom: _AttrCollector) -> None:
         """The failure path must insert a human-readable warning into the page."""
         warning_text = "Trend charts unavailable"
-        assert warning_text in dom.inline_js, (
+        assert warning_text in dom.all_js, (
             f"Degradation warning text {warning_text!r} not found in JS — "
             "users will see an empty panel with no explanation"
         )
 
     def test_warning_identifies_packaged_asset(self, dom: _AttrCollector) -> None:
         """The warning must identify the local packaged asset as the cause."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "packaged Chart.js asset" in js, (
             "Degradation warning should identify the packaged Chart.js asset so "
             "the user understands the cause"
@@ -242,23 +249,23 @@ class TestJsFunctionsPresent:
     """All functions called at runtime must be defined in the inline JS."""
 
     def test_build_trend_panels_defined(self, dom: _AttrCollector) -> None:
-        assert "function buildTrendPanels" in dom.inline_js
+        assert "function buildTrendPanels" in dom.all_js
 
     def test_period_key_defined(self, dom: _AttrCollector) -> None:
-        assert "function periodKey" in dom.inline_js
+        assert "function periodKey" in dom.all_js
 
     def test_worst_status_defined(self, dom: _AttrCollector) -> None:
-        assert "function worstStatus" in dom.inline_js
+        assert "function worstStatus" in dom.all_js
 
     def test_fmt_bytes_defined(self, dom: _AttrCollector) -> None:
-        assert "function fmtBytes" in dom.inline_js
+        assert "function fmtBytes" in dom.all_js
 
     def test_database_query_parameter_populates_datasette_database(
         self,
         dom: _AttrCollector,
     ) -> None:
         """A custom SQLite filename must select its Datasette database automatically."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "const database = params.get('database')" in js
         assert "getElementById('ds-db').value = database" in js
 
@@ -271,7 +278,7 @@ class TestHtmlEscaping:
         dom: _AttrCollector,
     ) -> None:
         """The renderer encodes XML brackets, ampersands, and both quote types."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "function escapeHtml(value)" in js
         for entity in ("&amp;", "&lt;", "&gt;", "&quot;", "&#39;"):
             assert entity in js
@@ -281,7 +288,7 @@ class TestHtmlEscaping:
         dom: _AttrCollector,
     ) -> None:
         """A DAR XML excerpt cannot become markup or escape its tooltip attribute."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "const safeErrorSummary = escapeHtml(r.error_summary)" in js
         assert 'title="${safeErrorSummary}">${safeErrorSummary}</div>' in js
 
@@ -290,15 +297,15 @@ class TestHtmlEscaping:
         dom: _AttrCollector,
     ) -> None:
         """Ordinary and hostile diagnostics share the escaped rendering path."""
-        assert 'title="${r.error_summary}"' not in dom.inline_js
-        assert '>${r.error_summary}</div>' not in dom.inline_js
+        assert 'title="${r.error_summary}"' not in dom.all_js
+        assert '>${r.error_summary}</div>' not in dom.all_js
 
     def test_definition_names_are_escaped_in_cards_and_trends(
         self,
         dom: _AttrCollector,
     ) -> None:
         """Definition names from SQLite cannot inject markup in either view."""
-        assert dom.inline_js.count("${escapeHtml(defName)}") >= 2
+        assert dom.all_js.count("${escapeHtml(defName)}") >= 2
 
 
 class TestRunTableContainment:
@@ -308,8 +315,8 @@ class TestRunTableContainment:
         """Definition cards provide a dedicated horizontal scrolling region."""
         assert '<div class="run-table-scroll">' in _HTML
         assert '<table class="run-table">' in _HTML
-        assert ".run-table-scroll" in _HTML
-        assert "overflow-x: auto" in _HTML
+        assert ".run-table-scroll" in _CSS
+        assert "overflow-x: auto" in _CSS
 
 
 class TestPhasePresentation:
@@ -317,7 +324,7 @@ class TestPhasePresentation:
 
     def test_phase_labels_follow_execution_order(self, dom: _AttrCollector) -> None:
         """Verification and restore must appear before catalogue registration."""
-        js = dom.inline_js
+        js = dom.all_js
         positions = [
             js.index("<span>pre</span>"),
             js.index("<span>verify</span>"),
@@ -330,8 +337,8 @@ class TestPhasePresentation:
 
     def test_failed_inode_border_applies_only_to_first_cell(self) -> None:
         """A failed-inode row has one left edge, not a border on every cell."""
-        assert "tr.has-failures td:first-child { border-left:" in _HTML
-        assert "tr.has-failures td { border-left:" not in _HTML
+        assert "tr.has-failures td:first-child { border-left:" in _CSS
+        assert "tr.has-failures td { border-left:" not in _CSS
 
 
 class TestSkippedOutcome:
@@ -339,13 +346,13 @@ class TestSkippedOutcome:
 
     def test_skipped_status_has_blue_pill_and_dot(self) -> None:
         """The dashboard must render SKIPPED with its own blue styling."""
-        assert ".status-pill.SKIPPED" in _HTML
-        assert ".dot.SKIPPED" in _HTML
-        assert "var(--skipped)" in _HTML
+        assert ".status-pill.SKIPPED" in _CSS
+        assert ".dot.SKIPPED" in _CSS
+        assert "var(--skipped)" in _CSS
 
     def test_summary_rate_excludes_skipped_runs(self, dom: _AttrCollector) -> None:
         """Skipped invocations must not enter the non-failure-rate denominator."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "const attemptedCount = total - skippedCount" in js
         assert "(successCount + warnCount) * 100 / attemptedCount" in js
         assert "attemptedCount > 0" in js
@@ -356,7 +363,7 @@ class TestSkippedOutcome:
         dom: _AttrCollector,
     ) -> None:
         """A skip cannot mask an attempted result; an all-skip period stays blue."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "runs.filter(r => r.status !== 'SKIPPED')" in js
         assert "attemptedRuns.length === 0" in js
         assert "return 'SKIPPED'" in js
@@ -364,7 +371,7 @@ class TestSkippedOutcome:
     def test_skip_reason_uses_neutral_details_column(self) -> None:
         """Skip reasons must not be presented under a red Error heading."""
         assert "<th>Details</th>" in _HTML
-        assert ".detail-summary.SKIPPED" in _HTML
+        assert ".detail-summary.SKIPPED" in _CSS
 
 
 class TestLatestBackupSummaryCards:
@@ -375,7 +382,7 @@ class TestLatestBackupSummaryCards:
         dom: _AttrCollector,
     ) -> None:
         """Latest selection must compare timestamps with IDs as a tie-breaker."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "function latestMatchingRun(rows, predicate)" in js
         assert "candidateTime > latestTime" in js
         assert "candidateTime === latestTime && candidateId > latestId" in js
@@ -386,7 +393,7 @@ class TestLatestBackupSummaryCards:
         dom: _AttrCollector,
     ) -> None:
         """The invocation card must accept SUCCESS, WARNING, SKIPPED, or FAILURE."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "latestMatchingRun(historyRows, () => true)" in js
         assert '<div class="label">Last invocation</div>' in js
 
@@ -395,7 +402,7 @@ class TestLatestBackupSummaryCards:
         dom: _AttrCollector,
     ) -> None:
         """Warnings, failures, and skips must not qualify as successful backups."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "row => row.status === 'SUCCESS'" in js
         assert '<div class="label">Last successful backup</div>' in js
         assert "No matching successful backup" in js
@@ -405,7 +412,7 @@ class TestLatestBackupSummaryCards:
         dom: _AttrCollector,
     ) -> None:
         """Runs limits affect counts while full history feeds both latest cards."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "function buildSummaryCards(recentRows, historyRows)" in js
         assert "const total = recentRows.length" in js
         assert "recentRows.filter(r => r.status === 'SUCCESS')" in js
@@ -416,7 +423,7 @@ class TestLatestBackupSummaryCards:
         dom: _AttrCollector,
     ) -> None:
         """History-card input must not contain the recent-run limit clause."""
-        js = dom.inline_js
+        js = dom.all_js
         query_start = js.index("const trendSql")
         query_end = js.index("const [recentRows, trendRows]", query_start)
         history_query = js[query_start:query_end]
@@ -433,15 +440,14 @@ class TestCleanedArchiveFiltering:
 
     def test_all_dashboard_queries_require_active_archive(self, dom: _AttrCollector) -> None:
         """Definition, recent, limit, and trend queries must exclude deleted rows."""
-        assert dom.inline_js.count("archive_deleted_at IS NULL") >= 4
+        assert "${col('archive_deleted_at')} IS NULL" in _COMMON_JS
+        assert "${countAlias}.archive_deleted_at IS NULL" in _COMMON_JS
+        assert "const recentPredicates = buildBackupFilterPredicates(state, 'b')" in dom.inline_js
+        assert "const trendWhere = buildBackupFilterPredicates(state, '')" in dom.inline_js
 
     def test_recent_limit_ignores_deleted_newer_rows(self, dom: _AttrCollector) -> None:
         """Deleted rows must not consume one of the configured recent-run slots."""
-        js = dom.inline_js
-        limit_start = js.index("SELECT COUNT(*) FROM backup_runs b2")
-        limit_end = js.index(") < ${limit}", limit_start)
-        limit_query = js[limit_start:limit_end]
-        assert "b2.archive_deleted_at IS NULL" in limit_query
+        assert "${countAlias}.archive_deleted_at IS NULL" in _COMMON_JS
 
 
 # ---------------------------------------------------------------------------
@@ -463,32 +469,29 @@ class TestBackupTypeFiltering:
 
     def test_backup_type_helper_reads_dropdown(self, dom: _AttrCollector) -> None:
         """JavaScript must read and normalize the selected backup type."""
-        assert "function filterBackupType()" in dom.inline_js
-        assert "getElementById('filter-type').value.trim()" in dom.inline_js
+        assert "function filterBackupType()" in dom.all_js
+        assert "document.getElementById('filter-type')" in dom.all_js
+        assert "normalizeBackupType(element.value)" in dom.all_js
 
     def test_recent_query_applies_backup_type_clause(self, dom: _AttrCollector) -> None:
         """The recent-run table and summary query must include the type clause."""
-        js = dom.inline_js
-        query_start = js.index("const recentSql")
-        query_end = js.index("const trendWhere", query_start)
-        assert "${typeClause}" in js[query_start:query_end]
+        js = dom.all_js
+        assert "const recentPredicates = buildBackupFilterPredicates(state, 'b')" in js
+        assert "${recentPredicates.map(clause =>" in js
+        assert "${col('backup_type')} = ${sqlString(normalizeBackupType(state.backupType))}" in _COMMON_JS
 
     def test_trend_query_applies_backup_type_clause(self, dom: _AttrCollector) -> None:
         """Trend history must use the same selected backup type."""
-        assert "backupType   ? `backup_type =" in dom.inline_js
+        assert "buildBackupFilterPredicates(state, '')" in dom.inline_js
 
     def test_run_limit_counts_only_selected_backup_type(self, dom: _AttrCollector) -> None:
         """Last-N filtering must not count runs of other backup types."""
-        js = dom.inline_js
-        limit_start = js.index("SELECT COUNT(*) FROM backup_runs b2")
-        limit_end = js.index(") < ${limit}", limit_start)
-        assert "${limitTypeClause}" in js[limit_start:limit_end]
+        assert "${countAlias}.backup_type = ${sqlString(normalizeBackupType(state.backupType))}" in _COMMON_JS
 
     def test_all_types_choice_produces_empty_sql_clauses(self, dom: _AttrCollector) -> None:
         """An empty selection must retain the existing all-types behavior."""
-        js = dom.inline_js
-        assert "const typeClause = backupType ?" in js
-        assert "const limitTypeClause = backupType" in js
+        assert "return BACKUP_TYPES.includes(normalized) ? normalized : ''" in _COMMON_JS
+        assert "if (state.backupType)" in _COMMON_JS
 
 
 class TestRecentRunLimitFiltering:
@@ -496,26 +499,30 @@ class TestRecentRunLimitFiltering:
 
     def test_limit_applies_date_range_to_counted_rows(self, dom: _AttrCollector) -> None:
         """Rows outside the selected date range cannot consume recent positions."""
-        js = dom.inline_js
-        assert "datetime(b2.run_started_at) >= datetime('${timeRange.from}')" in js
-        assert "datetime(b2.run_started_at) <= datetime('${timeRange.to}')" in js
-        assert "${limitFromClause}" in js
-        assert "${limitToClause}" in js
+        assert "datetime(${countAlias}.run_started_at) >= datetime(${sqlString(state.timeRange.from)})" in _COMMON_JS
+        assert "datetime(${countAlias}.run_started_at) <= datetime(${sqlString(state.timeRange.to)})" in _COMMON_JS
 
     def test_limit_applies_prereq_and_postreq_filters(self, dom: _AttrCollector) -> None:
         """Excluded hook failures cannot consume recent positions."""
-        js = dom.inline_js
-        assert "b2.prereq_status IS NULL" in js
-        assert "b2.postreq_status IS NULL" in js
-        assert "${limitPhaseClauses}" in js
+        assert (
+            "(${countAlias}.prereq_status IS NULL OR ${countAlias}.prereq_status = 'SUCCESS')"
+            in _COMMON_JS
+        )
+        assert (
+            "(${countAlias}.postreq_status IS NULL OR ${countAlias}.postreq_status = 'SUCCESS')"
+            in _COMMON_JS
+        )
 
     def test_limit_uses_row_id_to_break_equal_timestamp_ties(
         self,
         dom: _AttrCollector,
     ) -> None:
         """Equal timestamps still produce an exact deterministic limit."""
-        assert "b2.run_started_at = b.run_started_at AND b2.id > b.id" in dom.inline_js
-        assert "b.run_started_at DESC, b.id DESC" in dom.inline_js
+        assert (
+            "${countAlias}.run_started_at = ${baseAlias}.run_started_at "
+            "AND ${countAlias}.id > ${baseAlias}.id"
+        ) in _COMMON_JS
+        assert "ORDER BY b.backup_definition, b.run_started_at DESC, b.id DESC" in _COMMON_JS
 
 
 # ---------------------------------------------------------------------------
@@ -532,11 +539,11 @@ class TestTwoDatasetDesign:
 
     def test_full_dataset_referenced(self, dom: _AttrCollector) -> None:
         """The JS must reference FULL backups separately for the carry-forward line."""
-        assert "FULL" in dom.inline_js
+        assert "FULL" in dom.all_js
 
     def test_incr_diff_dataset_referenced(self, dom: _AttrCollector) -> None:
         """The JS must reference DIFF/INCR runs for the scatter overlay."""
-        js = dom.inline_js
+        js = dom.all_js
         assert "DIFF" in js or "INCR" in js, (
             "JS does not reference DIFF or INCR backup types — "
             "second dataset (incremental scatter) may be missing"
@@ -544,7 +551,7 @@ class TestTwoDatasetDesign:
 
     def test_stepped_line_used_for_full(self, dom: _AttrCollector) -> None:
         """stepped: true creates the carry-forward step-function appearance."""
-        assert "stepped" in dom.inline_js, (
+        assert "stepped" in dom.all_js, (
             "JS does not contain 'stepped' — FULL carry-forward line will not "
             "render as a step function"
         )
@@ -552,7 +559,7 @@ class TestTwoDatasetDesign:
     def test_two_datasets_in_chart_config(self, dom: _AttrCollector) -> None:
         """The datasets array must contain at least two entries."""
         # A reliable proxy: 'datasets' appears and there are two dataset label strings
-        js = dom.inline_js
+        js = dom.all_js
         assert js.count("label:") >= 2 or js.count("'FULL'") >= 1, (
             "Chart config appears to have fewer than two datasets"
         )
@@ -570,14 +577,14 @@ class TestTimezoneDisplay:
 
     def test_fmt_ts_uses_date_constructor(self, dom: _AttrCollector) -> None:
         """fmtTs must parse timestamps via new Date() for correct UTC→local conversion."""
-        assert "new Date(ts)" in dom.inline_js, (
+        assert "new Date(ts)" in dom.all_js, (
             "fmtTs does not use new Date(ts) — UTC timestamps will display as-is "
             "instead of being converted to the browser's local timezone"
         )
 
     def test_fmt_ts_does_not_use_naive_slice_as_primary_path(self, dom: _AttrCollector) -> None:
         """The naive .replace('T',' ').substring(0,16) must be a fallback, not the main path."""
-        js = dom.inline_js
+        js = dom.all_js
         # The naive slice is still present as an isNaN() fallback — acceptable.
         # What must NOT happen is fmtTs returning it unconditionally (i.e. without
         # an isNaN guard).  Verify the guard exists alongside the slice.
@@ -588,27 +595,27 @@ class TestTimezoneDisplay:
 
     def test_local_tz_abbr_function_defined(self, dom: _AttrCollector) -> None:
         """localTzAbbr() must be defined so callers can obtain the short tz name."""
-        assert "function localTzAbbr" in dom.inline_js, (
+        assert "function localTzAbbr" in dom.all_js, (
             "function localTzAbbr not found — timezone label cannot be shown in the UI"
         )
 
     def test_local_tz_abbr_uses_intl(self, dom: _AttrCollector) -> None:
         """localTzAbbr must use Intl.DateTimeFormat for standards-compliant tz names."""
-        assert "Intl.DateTimeFormat" in dom.inline_js, (
+        assert "Intl.DateTimeFormat" in dom.all_js, (
             "Intl.DateTimeFormat not found in JS — localTzAbbr cannot resolve "
             "the browser timezone abbreviation"
         )
 
     def test_started_header_shows_timezone(self, dom: _AttrCollector) -> None:
         """The 'Started' column header must call localTzAbbr() to display the active zone."""
-        assert "localTzAbbr()" in dom.inline_js, (
+        assert "localTzAbbr()" in dom.all_js, (
             "localTzAbbr() is never called — timezone abbreviation will not appear "
             "in the 'Started' column header or the last-updated timestamp"
         )
 
     def test_last_updated_includes_timezone(self, dom: _AttrCollector) -> None:
         """The last-updated header must append the timezone abbreviation."""
-        js = dom.inline_js
+        js = dom.all_js
         # Both toLocaleTimeString() and localTzAbbr() must appear near last-updated
         assert "toLocaleTimeString()" in js and "localTzAbbr()" in js, (
             "last-updated display does not include both toLocaleTimeString() and "

@@ -13,6 +13,9 @@ include = [
   "src/dar_backup/README.md",
   "src/dar_backup/Changelog.md",
   "src/dar_backup/data/dashboard.html",
+  "src/dar_backup/data/dashboard.css",
+  "src/dar_backup/data/dashboard-common.js",
+  "src/dar_backup/data/restore-tests.html",
   "src/dar_backup/data/discord_report.j2"
 ]
 

@@ -5,6 +5,8 @@
 
 import ast
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -215,6 +217,52 @@ def test_cli_reference_has_details_for_every_parser_option(
         f"{section_heading} has no detail heading for parser options from {source_name}: "
         f"{', '.join(sorted(expected - documented))}"
     )
+
+
+def test_dar_backup_help_describes_full_do_not_compare_scope() -> None:
+    """CLI help must not imply that --do-not-compare still restores samples.
+
+    Returns:
+        None.
+    """
+    completed = subprocess.run(
+        [sys.executable, "-m", "dar_backup.dar_backup", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    normalized = " ".join(f"{completed.stdout} {completed.stderr}".split()).lower()
+    assert completed.returncode == 0
+    assert "skip restore-test sampling, restoration, and comparison" in normalized
+    assert "run archive integrity verification only" in normalized
+    assert "do not compare restores to file system" not in normalized
+
+
+def test_cli_reference_states_all_do_not_compare_implications() -> None:
+    """Documentation must explain sampling, restore, comparison, metrics, and cleanup.
+
+    Returns:
+        None.
+    """
+    document = CLI_REFERENCE.read_text(encoding="utf-8")
+    section = _command_section(document, "Dar-backup options")
+    details = section[section.index("#### `--do-not-compare`"):]
+    details_lower = details.lower()
+
+    for phrase in (
+        "skips the entire post-backup restore-test phase",
+        "`dar -t` archive integrity verification still runs",
+        "list the archive to select restore-test candidates",
+        "restore any sample files to `TEST_RESTORE_DIR`",
+        "compare restored content or metadata with the original files",
+        "write `restore_test_samples` rows",
+        "`restore_test_passed` and `files_verified` unset",
+        "`TEST_RESTORE_DIR` is not cleaned",
+        "recorded as `SUCCESS`",
+        "restore without comparing",
+    ):
+        assert phrase.lower() in details_lower
+    assert "Do not compare restores to file system" not in section
 
 
 def test_option_in_another_command_does_not_satisfy_section_coverage() -> None:

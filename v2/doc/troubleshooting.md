@@ -324,11 +324,13 @@ filters have been applied. Both the random percentage sample and files added by
 cover data-bearing slices may take the final selection above that cap, but they
 do not bypass the size or exclusion filters.
 
-When `RESTORETEST_COVER_SLICES = true`, dar-backup does not silently accept
-partial coverage. If the archive has eligible files but every file capable of
-exercising a particular slice is ineligible, verification fails and the error
-log shows the slice number(s), the configured inclusive minimum and maximum
-sizes, and that exclusion filters may also be responsible. For example:
+When `RESTORETEST_COVER_SLICES = true` and the archive passes `dar -t` integrity
+verification, dar-backup still refuses to claim complete slice coverage.
+However, a coverage gap no longer fails the whole backup. Instead, restore
+testing is recorded as not run, the backup is marked `WARNING`, catalogue
+registration and PAR2 generation continue, and the warning log shows the slice
+number(s), the configured inclusive minimum and maximum sizes, and that
+exclusion filters may also be responsible. For example:
 
 ```text
 RESTORETEST_COVER_SLICES could not cover data-bearing slice(s) 4: no eligible file remained after restore-test filtering. The configured inclusive size range is MIN_SIZE_VERIFICATION_MB=1 through MAX_SIZE_VERIFICATION_MB=20; files outside that range, and files matching configured RESTORETEST_EXCLUDE_* filters, are not selected
@@ -342,8 +344,13 @@ If no valid saved file in the entire archive is eligible, there is no restore
 candidate to test. This is recorded as `SUCCESS`: `dar -t` integrity has passed,
 restore testing is marked not attempted, and catalogue registration and PAR2
 generation continue. The reason is logged at `INFO`. A slice containing only a
-malformed or unrepresentable saved pathname remains an error because silently
-accepting it would hide an untestable payload.
+malformed or unrepresentable saved pathname is recorded as the same non-fatal
+`WARNING` coverage gap, because such a pathname cannot be extracted for
+restore comparison.
+
+Archive integrity failures from `dar -t`, and failed file comparisons after a
+restore test actually runs, remain backup `FAILURE`s. Missing or corrupt archive
+slices therefore still fail verification rather than being downgraded.
 
 Without `RESTORETEST_COVER_SLICES`, percentage sampling does not inspect DAR's
 slicing catalogue and therefore makes no per-slice coverage guarantee. If no

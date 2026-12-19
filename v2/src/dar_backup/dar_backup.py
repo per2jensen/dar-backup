@@ -973,15 +973,33 @@ def verify(
         try:
             slice_inventory = inspect_archive_slices(backup_file)
         except (OSError, ValueError) as exc:
-            raise BackupError(
-                f"Could not inspect physical DAR slices for '{backup_file}': {exc}"
-            ) from exc
+            message = (
+                f"RESTORETEST_COVER_SLICES could not inspect physical DAR slices for "
+                f"'{backup_file}': {exc}. Archive integrity passed; restore testing "
+                "was not run, and catalogue registration and PAR2 generation will continue."
+            )
+            logger.warning(message, exc_info=True)
+            return VerifyResult(
+                passed=True,
+                restore_test_passed=None,
+                files_verified=0,
+                warning_message=message,
+            )
         if not slice_inventory.is_contiguous_from_one:
-            raise BackupError(
+            message = (
                 "RESTORETEST_COVER_SLICES requires one contiguous, unambiguous "
                 f"physical slice sequence; missing={slice_inventory.missing_numbers!r}, "
                 f"duplicates={slice_inventory.duplicate_numbers!r}, "
-                f"invalid={slice_inventory.invalid_numbers!r}"
+                f"invalid={slice_inventory.invalid_numbers!r}. Archive integrity passed; "
+                "restore testing was not run, and catalogue registration and PAR2 "
+                "generation will continue."
+            )
+            logger.warning(message)
+            return VerifyResult(
+                passed=True,
+                restore_test_passed=None,
+                files_verified=0,
+                warning_message=message,
             )
 
     if advanced_restoretest:
@@ -1129,8 +1147,17 @@ def verify(
                                 "; malformed or unrepresentable saved filenames also "
                                 f"affect unavailable slice(s) {affected}"
                             )
-                        logger.error(message)
-                        raise BackupError(message)
+                        message += (
+                            ". Archive integrity passed; restore testing was not run, "
+                            "and catalogue registration and PAR2 generation will continue."
+                        )
+                        logger.warning(message)
+                        return VerifyResult(
+                            passed=True,
+                            restore_test_passed=None,
+                            files_verified=0,
+                            warning_message=message,
+                        )
                     files.extend(coverage.additional_files)
                     slice_map = catalog_index.get_selected_slice_map(files)
                     logger.info(
@@ -1144,13 +1171,18 @@ def verify(
         except BackupError:
             raise
         except (DarCatalogueError, OSError, RuntimeError, sqlite3.Error, ValueError) as exc:
-            logger.exception(
-                "Could not prepare advanced restore testing for '%s'",
-                backup_file,
+            message = (
+                f"Restore-test preparation failed for '{backup_file}': {exc}. "
+                "Archive integrity passed; restore testing was not run, and catalogue "
+                "registration and PAR2 generation will continue."
             )
-            raise BackupError(
-                f"Could not prepare advanced restore testing from the DAR catalogue: {exc}"
-            ) from exc
+            logger.warning(message, exc_info=True)
+            return VerifyResult(
+                passed=True,
+                restore_test_passed=None,
+                files_verified=0,
+                warning_message=message,
+            )
     else:
         # Preserve the established listing and sampling path exactly when none
         # of the new restore-test options is enabled.
@@ -3256,7 +3288,11 @@ def main() -> None:
     parser.add_argument('--suppress-dar-msg', action='store_true', help="cancel dar options in .darrc: -vt, -vs, -vd, -vf and -va")
     parser.add_argument('--log-level', type=str, help="`debug` or `trace`", default="info")
     parser.add_argument('--log-stdout', action='store_true', help='also print log messages to stdout')
-    parser.add_argument('--do-not-compare', action='store_true', help="do not compare restores to file system")
+    parser.add_argument(
+        '--do-not-compare',
+        action='store_true',
+        help="skip restore-test sampling, restoration, and comparison; run archive integrity verification only",
+    )
     ownership_group = parser.add_mutually_exclusive_group()
     ownership_group.add_argument(
         '--preserve-ownership', action='store_true',

@@ -5,6 +5,7 @@ dar-backup-dashboard  —  start Datasette and open the metrics dashboard.
 
 Usage:
     dar-backup-dashboard
+    dar-backup-dashboard --view restore-tests
     dar-backup-dashboard --db ~/dar-backup/dar-backup-metrics.db
     dar-backup-dashboard --db ~/dar-backup/dar-backup-metrics.db --port 8002
 
@@ -36,6 +37,10 @@ from dar_backup import __about__ as about
 DEFAULT_PORT    = 8001
 DEFAULT_CONFIG  = "~/.config/dar-backup/dar-backup.conf"
 STARTUP_TIMEOUT = 30   # seconds to wait for Datasette to become ready
+DASHBOARD_PAGES: dict[str, str] = {
+    "overview": "dashboard.html",
+    "restore-tests": "restore-tests.html",
+}
 
 
 def find_free_port(preferred: int) -> int:
@@ -110,9 +115,22 @@ def resolve_db_path(arg_db: str | None, config_file: str) -> str:
     return ""
 
 
-def get_dashboard_html_path() -> str:
-    """Return the absolute path to the bundled dashboard.html."""
-    ref = importlib.resources.files("dar_backup.data").joinpath("dashboard.html")
+def get_dashboard_html_path(view: str = "overview") -> str:
+    """Return the absolute path to a bundled dashboard page.
+
+    Args:
+        view: Dashboard view name from DASHBOARD_PAGES.
+
+    Returns:
+        Absolute path to the selected bundled HTML file.
+
+    Raises:
+        ValueError: If the requested view name is unknown.
+    """
+    filename = DASHBOARD_PAGES.get(view)
+    if filename is None:
+        raise ValueError(f"Unknown dashboard view: {view}")
+    ref = importlib.resources.files("dar_backup.data").joinpath(filename)
     with importlib.resources.as_file(ref) as p:
         return str(p)
 
@@ -167,6 +185,12 @@ def main() -> None:
         help="Start Datasette but do not open a browser window.",
     )
     parser.add_argument(
+        "--view",
+        choices=tuple(DASHBOARD_PAGES),
+        default="overview",
+        help="Bundled dashboard page to open (default: overview).",
+    )
+    parser.add_argument(
         "-v",
         "--version",
         action="version",
@@ -219,9 +243,12 @@ def main() -> None:
 
     # Resolve the bundled HTML file
     try:
-        html_path = get_dashboard_html_path()
+        html_path = get_dashboard_html_path(args.view)
     except Exception as e:  # noqa: BLE001 — logs with context (print) and exits
-        print(f"Error: could not locate dashboard.html: {e}", file=sys.stderr)
+        print(
+            f"Error: could not locate dashboard page '{DASHBOARD_PAGES[args.view]}': {e}",
+            file=sys.stderr,
+        )
         sys.exit(1)
 
     # Find a free port
@@ -272,7 +299,9 @@ def main() -> None:
     dashboard_query = urllib.parse.urlencode(
         {"datasette": ds_base, "database": database_name}
     )
-    dashboard_url = f"{ds_base}/dashboard/dashboard.html?{dashboard_query}"
+    dashboard_url = (
+        f"{ds_base}/dashboard/{DASHBOARD_PAGES[args.view]}?{dashboard_query}"
+    )
 
     if not args.no_browser:
         print("Opening dashboard …")

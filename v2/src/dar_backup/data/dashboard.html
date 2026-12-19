@@ -5,595 +5,94 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>dar-backup metrics</title>
+<link rel="stylesheet" href="dashboard.css">
 <script src="vendor/chart.umd.min.js"
   onerror="window._chartjsFailed=true"></script>
-<style>
-  :root {
-    --bg:        #0f1117;
-    --bg2:       #181c27;
-    --bg3:       #1e2333;
-    --border:    #2a3045;
-    --text:      #e2e8f0;
-    --muted:     #64748b;
-    --faint:     #334155;
-    --success:   #22c55e;
-    --warning:   #f59e0b;
-    --failure:   #ef4444;
-    --skipped:   #38bdf8;
-    --info:      #38bdf8;
-    --accent:    #6366f1;
-    --font:      system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --mono:      ui-monospace, 'Cascadia Mono', 'DejaVu Sans Mono', monospace;
-  }
-
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-
-  body {
-    font-family: var(--font);
-    background: var(--bg);
-    color: var(--text);
-    font-size: 14px;
-    line-height: 1.5;
-    min-height: 100vh;
-  }
-
-  header {
-    padding: 1.5rem 2rem 1rem;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: baseline;
-    gap: 1rem;
-  }
-
-  header h1 {
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    font-family: var(--mono);
-  }
-
-  header h1 span { color: var(--accent); }
-
-  #last-updated {
-    font-size: 12px;
-    color: var(--muted);
-    font-family: var(--mono);
-    margin-left: auto;
-  }
-
-  #config-bar {
-    padding: 0.6rem 2rem;
-    background: var(--bg2);
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-
-  #config-bar label { font-size: 12px; color: var(--muted); }
-
-  .config-row {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    flex-wrap: wrap;
-  }
-
-  #config-bar input[type="text"] {
-    background: var(--bg3);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-family: var(--mono);
-    font-size: 12px;
-    width: 320px;
-  }
-
-  #config-bar input[type="number"] {
-    background: var(--bg3);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-family: var(--mono);
-    font-size: 12px;
-    width: 56px;
-  }
-
-  #config-bar select {
-    background: var(--bg3);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-
-  #config-bar .sep {
-    width: 1px;
-    height: 20px;
-    background: var(--border);
-    margin: 0 0.25rem;
-  }
-
-  #config-bar input:focus { outline: 1px solid var(--accent); }
-
-  #refresh-btn {
-    background: var(--accent);
-    color: #fff;
-    border: none;
-    padding: 4px 14px;
-    border-radius: 4px;
-    font-size: 12px;
-    cursor: pointer;
-    font-family: var(--font);
-    font-weight: 500;
-  }
-
-  #refresh-btn:hover { opacity: 0.85; }
-
-  main { padding: 1.5rem 2rem; max-width: 1400px; }
-
-  /* Summary cards */
-  .summary-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-    gap: 12px;
-    margin-bottom: 2rem;
-  }
-
-  .summary-card {
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 1rem 1.25rem;
-  }
-
-  .summary-card .label {
-    font-size: 11px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    margin-bottom: 6px;
-  }
-
-  .summary-card .value {
-    font-size: 26px;
-    font-weight: 600;
-    font-family: var(--mono);
-  }
-
-  .summary-card .value.ok   { color: var(--success); }
-  .summary-card .value.warn { color: var(--warning); }
-  .summary-card .value.fail { color: var(--failure); }
-  .summary-card .value.skip { color: var(--skipped); }
-  .summary-card .value.neutral { color: var(--text); }
-  .summary-card .value.accent { color: var(--accent); }
-
-  .summary-card .sub {
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 4px;
-    font-family: var(--mono);
-  }
-
-  /* Trend section */
-  .trends-header {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    margin-bottom: 1rem;
-  }
-
-  .trends-header h2 {
-    font-size: 13px;
-    font-weight: 600;
-    font-family: var(--mono);
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-
-  .gran-btns {
-    display: flex;
-    gap: 4px;
-  }
-
-  .gran-btn {
-    background: var(--bg3);
-    border: 1px solid var(--border);
-    color: var(--muted);
-    padding: 3px 10px;
-    border-radius: 3px;
-    font-size: 11px;
-    font-family: var(--mono);
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .gran-btn:hover { color: var(--text); border-color: var(--accent); }
-  .gran-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
-
-  #trend-panels {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 16px;
-    margin-bottom: 2rem;
-  }
-
-  .trend-panel {
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-
-  .trend-panel-header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0.6rem 1.25rem;
-    background: var(--bg3);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .trend-panel-header .def-name {
-    font-family: var(--mono);
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--info);
-  }
-
-  .trend-panel-header .trend-meta {
-    font-size: 11px;
-    color: var(--muted);
-    font-family: var(--mono);
-    margin-left: auto;
-  }
-
-  .trend-failure-badge {
-    font-size: 10px;
-    font-family: var(--mono);
-    color: var(--failure);
-    background: #450a0a;
-    border-radius: 3px;
-    padding: 1px 6px;
-  }
-
-  .trend-chart-wrap {
-    padding: 1rem;
-    height: 220px;
-    position: relative;
-  }
-
-  .trend-legend {
-    display: flex;
-    gap: 12px;
-    padding: 0 1rem 0.75rem;
-    font-size: 10px;
-    font-family: var(--mono);
-    color: var(--muted);
-  }
-
-  .trend-legend-item {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .legend-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
-  /* Definition sections */
-  .def-section {
-    margin-bottom: 2rem;
-    background: var(--bg2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-    max-width: 100%;
-  }
-
-  .def-header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0.75rem 1.25rem;
-    background: var(--bg3);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .def-name {
-    font-family: var(--mono);
-    font-size: 14px;
-    font-weight: 500;
-    color: var(--info);
-  }
-
-  .def-meta {
-    font-size: 11px;
-    color: var(--muted);
-    margin-left: auto;
-    font-family: var(--mono);
-  }
-
-  .type-badge {
-    font-size: 10px;
-    font-family: var(--mono);
-    font-weight: 500;
-    padding: 2px 7px;
-    border-radius: 3px;
-    letter-spacing: 0.04em;
-  }
-
-  .type-FULL { background: #1e3a5f; color: #7dd3fc; }
-  .type-DIFF { background: #14532d; color: #86efac; }
-  .type-INCR { background: #451a03; color: #fcd34d; }
-
-  /* Run table */
-  .run-table-scroll {
-    width: 100%;
-    overflow-x: auto;
-  }
-
-  .run-table {
-    min-width: 1180px;
-  }
-
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
-
-  thead th {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 8px 12px;
-    text-align: left;
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-  }
-
-  tbody td {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--faint);
-    vertical-align: middle;
-  }
-
-  tbody tr:last-child td { border-bottom: none; }
-  tbody tr:hover td { background: rgba(255,255,255,0.02); }
-
-  .ts {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-
-  .duration {
-    font-family: var(--mono);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  .size {
-    font-family: var(--mono);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  /* Status pill */
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    font-weight: 500;
-    font-family: var(--mono);
-    padding: 3px 8px;
-    border-radius: 3px;
-    white-space: nowrap;
-  }
-
-  .status-pill.SUCCESS { background: #14532d; color: #86efac; }
-  .status-pill.WARNING { background: #451a03; color: #fcd34d; }
-  .status-pill.SKIPPED { background: #082f49; color: #7dd3fc; }
-  .status-pill.FAILURE { background: #450a0a; color: #fca5a5; }
-
-  .dot {
-    width: 6px; height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
-  .dot.SUCCESS { background: var(--success); }
-  .dot.WARNING { background: var(--warning); }
-  .dot.SKIPPED { background: var(--skipped); }
-  .dot.FAILURE { background: var(--failure); }
-
-  /* Inode cell */
-  .inode-cell { white-space: nowrap; }
-
-  .inode-saved {
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--text);
-  }
-
-  .inode-failed {
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .inode-failed.none   { color: var(--muted); }
-  .inode-failed.some   { color: var(--warning); }
-  .inode-failed.many   { color: var(--failure); }
-
-  .inode-sep { color: var(--faint); margin: 0 3px; }
-
-  /* Check icons */
-  .chk { font-size: 13px; }
-  .chk.pass  { color: var(--success); }
-  .chk.fail  { color: var(--failure); }
-  .chk.skip  { color: var(--faint); }
-
-  /* Outcome details */
-  .detail-summary {
-    font-size: 11px;
-    color: var(--failure);
-    font-family: var(--mono);
-    max-width: 260px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .detail-summary.SKIPPED { color: var(--skipped); }
-
-  /* Phase indicators */
-  .phases {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-  }
-
-  .phase {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    font-size: 10px;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  /* Loading / error states */
-  #loading, #error-msg {
-    padding: 3rem 2rem;
-    text-align: center;
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: 13px;
-  }
-
-  #error-msg { color: var(--failure); }
-
-  .spinner {
-    display: inline-block;
-    width: 18px; height: 18px;
-    border: 2px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-    margin-bottom: 10px;
-  }
-
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  /* Tooltips */
-  [title] { cursor: help; }
-
-  /* Failed inode highlight row */
-  tr.has-failures td:first-child { border-left: 2px solid var(--warning); }
-  tr.has-failures td:first-child { padding-left: 10px; }
-
-  /* Archive name */
-  .archive-name {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-    max-width: 220px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* Section divider */
-  .section-label {
-    font-size: 11px;
-    font-weight: 600;
-    font-family: var(--mono);
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    padding: 0.5rem 0 0.75rem;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 1.25rem;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-</style>
+<script src="dashboard-common.js"></script>
 </head>
-<body>
+<body data-view="overview">
 
 <header>
   <h1><span>dar-backup</span> / metrics dashboard</h1>
+  <nav class="dashboard-nav" aria-label="Dashboard views">
+    <a id="nav-overview" class="active" href="dashboard.html">Backup overview</a>
+    <a id="nav-restore-tests" href="restore-tests.html">Restore tests</a>
+  </nav>
   <span id="last-updated"></span>
 </header>
 
 <div id="config-bar">
   <div class="config-row">
-    <label for="ds-url">Datasette URL</label>
-    <input id="ds-url" type="text" value="http://localhost:8001" placeholder="http://localhost:8001" />
-    <input id="ds-db" type="text" value="dar-backup-metrics" placeholder="database name" style="width:180px" />
-    <div class="sep"></div>
-    <label for="filter-def">Definition</label>
-    <select id="filter-def">
-      <option value="">— all —</option>
-    </select>
-    <label for="filter-type">Backup type</label>
-    <select id="filter-type">
-      <option value="">— all —</option>
-      <option value="FULL">FULL</option>
-      <option value="DIFF">DIFF</option>
-      <option value="INCR">INCR</option>
-    </select>
+    <div class="config-group">
+      <label for="ds-url">Datasette URL</label>
+      <input id="ds-url" type="text" value="http://localhost:8001" placeholder="http://localhost:8001" />
+      <input id="ds-db" type="text" value="dar-backup-metrics" placeholder="database name" style="width:180px" />
+    </div>
+    <div class="selection-only sep"></div>
+    <div class="selection-only config-group">
+      <label for="filter-def">Definition</label>
+      <select id="filter-def">
+        <option value="">— all —</option>
+      </select>
+      <label for="filter-type">Backup type</label>
+      <select id="filter-type">
+        <option value="">— all —</option>
+        <option value="FULL">FULL</option>
+        <option value="DIFF">DIFF</option>
+        <option value="INCR">INCR</option>
+      </select>
+    </div>
   </div>
   <div class="config-row">
-    <label for="filter-runs">Runs</label>
-    <input id="filter-runs" type="number" min="1" value="3" title="Number of most-recent runs to show per definition" />
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
-      <input id="filter-all" type="checkbox" style="width:auto;padding:0" />
-      All
-    </label>
-    <div class="sep"></div>
-    <label for="filter-from">From</label>
-    <input id="filter-from" type="datetime-local" step="1" title="Show runs started on or after this time (local time)" style="width:auto" />
-    <label for="filter-to">To</label>
-    <input id="filter-to" type="datetime-local" step="1" title="Show runs started on or before this time (local time)" style="width:auto" />
-    <div class="sep"></div>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Uncheck to exclude runs where the PREREQ phase failed">
-      <input id="filter-prereq" type="checkbox" checked style="width:auto;padding:0" />
-      PREREQ
-    </label>
-    <label style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Uncheck to exclude runs where the POSTREQ phase failed">
-      <input id="filter-postreq" type="checkbox" checked style="width:auto;padding:0" />
-      POSTREQ
-    </label>
-    <div class="sep"></div>
+    <div class="selection-only config-group">
+      <label for="filter-runs">Runs</label>
+      <input id="filter-runs" type="number" min="1" value="3" title="Number of most-recent runs to show per definition" />
+      <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+        <input id="filter-all" type="checkbox" style="width:auto;padding:0" />
+        All
+      </label>
+      <div class="sep"></div>
+      <label for="filter-from">From</label>
+      <input id="filter-from" type="date" title="Show runs started on or after this local date (inclusive)" />
+      <label for="filter-to">To</label>
+      <input id="filter-to" type="date" title="Show runs started on or before this local date (inclusive)" />
+      <div class="sep"></div>
+      <label style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Uncheck to exclude runs where the PREREQ phase failed">
+        <input id="filter-prereq" type="checkbox" checked style="width:auto;padding:0" />
+        PREREQ
+      </label>
+      <label style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Uncheck to exclude runs where the POSTREQ phase failed">
+        <input id="filter-postreq" type="checkbox" checked style="width:auto;padding:0" />
+        POSTREQ
+      </label>
+    </div>
+    <div class="selection-only sep"></div>
     <button id="refresh-btn" onclick="loadAll()">&#8635; Refresh</button>
   </div>
 </div>
 
 <main>
+  <div id="focus-banner" class="focus-banner" style="display:none">
+    <div>
+      <div id="focus-title" class="focus-title">Selected backup</div>
+      <div id="focus-meta" class="focus-meta">Focused backup overview</div>
+    </div>
+    <div class="focus-actions">
+      <a id="focus-back" href="restore-tests.html">← Restore tests</a>
+      <a id="focus-all" href="dashboard.html">View all matching backups</a>
+    </div>
+  </div>
+
   <div id="loading" style="display:none">
     <div class="spinner"></div><br>Loading metrics…
   </div>
   <div id="error-msg" style="display:none"></div>
   <div id="content" style="display:none">
+    <div id="empty-state" class="empty-state" style="display:none">
+      <h2 id="empty-state-title"></h2>
+      <p id="empty-state-message"></p>
+    </div>
+    <div id="focused-backup-detail" class="focus-detail" style="display:none"></div>
     <div class="summary-grid" id="summary-cards"></div>
 
     <!-- Recent runs per definition -->
@@ -614,97 +113,6 @@
 </main>
 
 <script>
-/* ── helpers ────────────────────────────────────────────────────── */
-
-function dsUrl() {
-  const base = document.getElementById('ds-url').value.replace(/\/$/, '');
-  const db   = document.getElementById('ds-db').value.trim();
-  return { base, db };
-}
-
-async function query(sql) {
-  const { base, db } = dsUrl();
-  const url = `${base}/${encodeURIComponent(db)}.json?sql=${encodeURIComponent(sql)}&_shape=objects`;
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`HTTP ${r.status} from Datasette`);
-  const j = await r.json();
-  return j.rows || j;
-}
-
-function fmtBytes(b) {
-  if (b == null) return '—';
-  if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
-  if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
-  if (b >= 1e3) return (b / 1e3).toFixed(0) + ' KB';
-  return b + ' B';
-}
-
-function fmtDuration(secs) {
-  if (secs == null) return '—';
-  secs = Math.round(secs);
-  if (secs < 60) return secs + 's';
-  const m = Math.floor(secs / 60), s = secs % 60;
-  if (m < 60) return `${m}m ${s.toString().padStart(2,'0')}s`;
-  const h = Math.floor(m / 60), rm = m % 60;
-  return `${h}h ${rm}m`;
-}
-
-function fmtTs(ts) {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  if (isNaN(d)) return ts.replace('T', ' ').substring(0, 16);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function localTzAbbr() {
-  return new Intl.DateTimeFormat('default', { timeZoneName: 'short' })
-    .formatToParts(new Date())
-    .find(p => p.type === 'timeZoneName')?.value || 'local';
-}
-
-function escapeHtml(value) {
-  const chars = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  };
-  return String(value ?? '').replace(/[&<>"']/g, char => chars[char]);
-}
-
-function chk(val, naVal) {
-  if (val == null) return `<span class="chk skip" title="n/a">${naVal || '—'}</span>`;
-  return val
-    ? `<span class="chk pass" title="passed">✓</span>`
-    : `<span class="chk fail" title="failed">✗</span>`;
-}
-
-function inodeCell(saved, failed) {
-  const s = saved ?? '—';
-  const f = failed ?? 0;
-  const cls = f === 0 ? 'none' : f <= 5 ? 'some' : 'many';
-  const failStr = f === 0
-    ? `<span class="inode-failed none">0 failed</span>`
-    : `<span class="inode-failed ${cls}" title="${f} inode(s) failed to be saved">${f} failed</span>`;
-  return `<div class="inode-cell">
-    <span class="inode-saved">${s.toLocaleString()} saved</span>
-    <span class="inode-sep">/</span>
-    ${failStr}
-  </div>`;
-}
-
-function statusPill(status) {
-  const safeStatus = escapeHtml(status);
-  return `<span class="status-pill ${safeStatus}"><span class="dot ${safeStatus}"></span>${safeStatus}</span>`;
-}
-
-function typeBadge(type) {
-  const safeType = escapeHtml(type);
-  return `<span class="type-badge type-${safeType}">${safeType}</span>`;
-}
-
 /* ── summary cards ──────────────────────────────────────────────── */
 
 function latestMatchingRun(rows, predicate) {
@@ -798,15 +206,9 @@ function buildSummaryCards(recentRows, historyRows) {
 /* ── trend panels ───────────────────────────────────────────────── */
 
 let _allTrendRuns = [];
-let _chartInstances = {};   // panelId → Chart instance
+let _chartInstances = {};
 let _currentGran = 'month';
 
-/**
- * Return a period key string for a given run timestamp and granularity.
- * week  → "2026-W12"
- * month → "2026-03"
- * year  → "2026"
- */
 function periodKey(tsStr, gran) {
   const d = new Date(tsStr);
   if (gran === 'year') {
@@ -815,7 +217,6 @@ function periodKey(tsStr, gran) {
   if (gran === 'month') {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
-  // ISO week
   const tmp = new Date(d);
   tmp.setUTCHours(0, 0, 0, 0);
   tmp.setUTCDate(tmp.getUTCDate() + 4 - (tmp.getUTCDay() || 7));
@@ -824,9 +225,6 @@ function periodKey(tsStr, gran) {
   return `${tmp.getUTCFullYear()}-W${String(weekNum).padStart(2, '0')}`;
 }
 
-/**
- * Worst attempted status in an array of runs; all-skipped periods stay SKIPPED.
- */
 function worstStatus(runs) {
   const attemptedRuns = runs.filter(r => r.status !== 'SKIPPED');
   if (attemptedRuns.length === 0) return 'SKIPPED';
@@ -844,7 +242,6 @@ function statusColor(status) {
 
 function buildTrendPanels(gran) {
   _currentGran = gran;
-
   const container = document.getElementById('trend-panels');
 
   if (window._chartjsFailed || typeof Chart === 'undefined') {
@@ -857,8 +254,7 @@ function buildTrendPanels(gran) {
     return;
   }
 
-  // Destroy existing Chart instances to free canvas memory
-  for (const [id, chart] of Object.entries(_chartInstances)) {
+  for (const chart of Object.values(_chartInstances)) {
     chart.destroy();
   }
   _chartInstances = {};
@@ -869,7 +265,6 @@ function buildTrendPanels(gran) {
     return;
   }
 
-  // Group all runs by definition
   const byDef = {};
   for (const r of _allTrendRuns) {
     if (!byDef[r.backup_definition]) byDef[r.backup_definition] = [];
@@ -877,7 +272,6 @@ function buildTrendPanels(gran) {
   }
 
   for (const [defName, runs] of Object.entries(byDef).sort(([a], [b]) => a.localeCompare(b))) {
-    // Group runs into periods
     const byPeriod = {};
     for (const r of runs) {
       const key = periodKey(r.run_started_at, gran);
@@ -886,22 +280,16 @@ function buildTrendPanels(gran) {
     }
 
     const labels = Object.keys(byPeriod).sort();
-
-    // --- Dataset 1: FULL carry-forward stepped reference line ---
-    // The indigo stepped line shows the most recent FULL archive size, carried
-    // forward into subsequent periods until the next FULL.  A dot is only drawn
-    // at periods where a FULL actually ran; carry-forward periods have no dot.
-    const fullSizes       = [];
+    const fullSizes = [];
     const fullPointColors = [];
-    const fullPointRadii  = [];
+    const fullPointRadii = [];
     const fullPointBorder = [];
     const fullPointBorderW = [];
     let lastFullSize = null;
-    for (const k of labels) {
-      const pRuns   = byPeriod[k];
-      const fullRuns = pRuns.filter(r => r.backup_type === 'FULL' && r.archive_size_bytes != null);
+    for (const key of labels) {
+      const periodRuns = byPeriod[key];
+      const fullRuns = periodRuns.filter(r => r.backup_type === 'FULL' && r.archive_size_bytes != null);
       if (fullRuns.length > 0) {
-        // Pick the last FULL in the period (chronologically latest)
         lastFullSize = fullRuns[fullRuns.length - 1].archive_size_bytes;
         const worst = worstStatus(fullRuns);
         fullSizes.push(lastFullSize);
@@ -910,7 +298,6 @@ function buildTrendPanels(gran) {
         fullPointBorder.push(worst === 'FAILURE' ? '#fff' : 'transparent');
         fullPointBorderW.push(worst === 'FAILURE' ? 2 : 0);
       } else {
-        // Carry forward last known FULL size; no visible dot
         fullSizes.push(lastFullSize);
         fullPointColors.push('transparent');
         fullPointRadii.push(0);
@@ -919,19 +306,16 @@ function buildTrendPanels(gran) {
       }
     }
 
-    // --- Dataset 2: DIFF/INCR sum per period (scatter, no line) ---
-    // Each cyan dot represents the combined size of all DIFF and INCR runs in
-    // that period, making it easy to see how much incremental activity happened.
-    const incrSizes       = [];
+    const incrSizes = [];
     const incrPointColors = [];
-    const incrPointRadii  = [];
+    const incrPointRadii = [];
     const incrPointBorder = [];
     const incrPointBorderW = [];
-    for (const k of labels) {
-      const pRuns   = byPeriod[k];
-      const incrRuns = pRuns.filter(r => r.backup_type !== 'FULL' && r.archive_size_bytes != null);
+    for (const key of labels) {
+      const periodRuns = byPeriod[key];
+      const incrRuns = periodRuns.filter(r => r.backup_type !== 'FULL' && r.archive_size_bytes != null);
       if (incrRuns.length > 0) {
-        const sum   = incrRuns.reduce((s, r) => s + r.archive_size_bytes, 0);
+        const sum = incrRuns.reduce((total, run) => total + run.archive_size_bytes, 0);
         const worst = worstStatus(incrRuns);
         incrSizes.push(sum);
         incrPointColors.push(statusColor(worst));
@@ -947,13 +331,12 @@ function buildTrendPanels(gran) {
       }
     }
 
-    const failureCount = labels.filter(k => worstStatus(byPeriod[k]) === 'FAILURE').length;
+    const failureCount = labels.filter(key => worstStatus(byPeriod[key]) === 'FAILURE').length;
     const failureBadge = failureCount > 0
       ? `<span class="trend-failure-badge">✗ ${failureCount} failure${failureCount > 1 ? 's' : ''}</span>`
       : '';
 
     const panelId = `chart-${defName.replace(/\W/g, '_')}`;
-
     const panel = document.createElement('div');
     panel.className = 'trend-panel';
     panel.innerHTML = `
@@ -989,7 +372,7 @@ function buildTrendPanels(gran) {
             pointBorderColor: fullPointBorder,
             pointBorderWidth: fullPointBorderW,
             pointRadius: fullPointRadii,
-            pointHoverRadius: fullPointRadii.map(r => r > 0 ? r + 2 : 0),
+            pointHoverRadius: fullPointRadii.map(radius => radius > 0 ? radius + 2 : 0),
             stepped: 'before',
             fill: {
               target: 'origin',
@@ -1007,7 +390,7 @@ function buildTrendPanels(gran) {
             pointBorderColor: incrPointBorder,
             pointBorderWidth: incrPointBorderW,
             pointRadius: incrPointRadii,
-            pointHoverRadius: incrPointRadii.map(r => r > 0 ? r + 2 : 0),
+            pointHoverRadius: incrPointRadii.map(radius => radius > 0 ? radius + 2 : 0),
             spanGaps: false,
           }
         ]
@@ -1025,40 +408,35 @@ function buildTrendPanels(gran) {
             bodyColor: '#94a3b8',
             titleFont: { family: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', size: 11 },
             bodyFont:  { family: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', size: 11 },
-            // Show all datasets for the hovered period in one tooltip
             mode: 'index',
             intersect: false,
             callbacks: {
-              title: ctx => ctx[0].label,
-              label: ctx => {
-                const k = labels[ctx.dataIndex];
-                const pRuns = byPeriod[k];
-                if (ctx.datasetIndex === 0) {
-                  // FULL carry-forward line
-                  const fullRuns = pRuns.filter(r => r.backup_type === 'FULL');
-                  if (ctx.raw == null) return null;
+              title: items => items[0].label,
+              label: item => {
+                const key = labels[item.dataIndex];
+                const periodRuns = byPeriod[key];
+                if (item.datasetIndex === 0) {
+                  const fullRuns = periodRuns.filter(r => r.backup_type === 'FULL');
+                  if (item.raw == null) return null;
                   const suffix = fullRuns.length > 0 ? '' : ' (carried fwd)';
-                  return `FULL: ${fmtBytes(ctx.raw)}${suffix}`;
-                } else {
-                  // DIFF/INCR sum
-                  const incrRuns = pRuns.filter(r => r.backup_type !== 'FULL');
-                  if (ctx.raw == null || incrRuns.length === 0) return null;
-                  return `DIFF/INCR: ${fmtBytes(ctx.raw)} · ${incrRuns.length} run${incrRuns.length > 1 ? 's' : ''}`;
+                  return `FULL: ${fmtBytes(item.raw)}${suffix}`;
                 }
+                const incrRuns = periodRuns.filter(r => r.backup_type !== 'FULL');
+                if (item.raw == null || incrRuns.length === 0) return null;
+                return `DIFF/INCR: ${fmtBytes(item.raw)} · ${incrRuns.length} run${incrRuns.length > 1 ? 's' : ''}`;
               },
-              afterLabel: ctx => {
-                // Only append the summary block once (after dataset 0)
-                if (ctx.datasetIndex !== 0) return null;
-                const k = labels[ctx.dataIndex];
-                const pRuns = byPeriod[k];
-                const worst = worstStatus(pRuns);
+              afterLabel: item => {
+                if (item.datasetIndex !== 0) return null;
+                const key = labels[item.dataIndex];
+                const periodRuns = byPeriod[key];
+                const worst = worstStatus(periodRuns);
                 const lines = [`Status: ${worst}`];
-                const failures = pRuns.filter(r => r.status === 'FAILURE');
+                const failures = periodRuns.filter(r => r.status === 'FAILURE');
                 if (failures.length) {
                   lines.push(`⚠ ${failures.length} failed run${failures.length > 1 ? 's' : ''}`);
                 }
-                const types = [...new Set(pRuns.map(r => r.backup_type))].join(', ');
-                lines.push(`${pRuns.length} run${pRuns.length > 1 ? 's' : ''} (${types})`);
+                const types = [...new Set(periodRuns.map(r => r.backup_type))].join(', ');
+                lines.push(`${periodRuns.length} run${periodRuns.length > 1 ? 's' : ''} (${types})`);
                 return lines;
               }
             }
@@ -1078,27 +456,35 @@ function buildTrendPanels(gran) {
             ticks: {
               color: '#64748b',
               font: { family: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', size: 10 },
-              callback: v => fmtBytes(v),
+              callback: value => fmtBytes(value),
             },
             beginAtZero: false,
           }
         }
       }
     });
-
     _chartInstances[panelId] = chart;
   }
 }
 
 /* ── recent-run table ───────────────────────────────────────────── */
 
+function restoreLinkForRun(run) {
+  const url = buildDashboardUrl(DASHBOARD_VIEW_PAGES['restore-tests'], { backupId: run.id });
+  const label = `View restore-test details for ${run.backup_definition} ${run.backup_type} backup started ${fmtTs(run.run_started_at)}`;
+  return {
+    url: escapeHtml(url),
+    label: escapeHtml(label),
+  };
+}
+
 function buildRunRow(r) {
   const hasFail = r.inodes_failed > 0;
   const rowClass = hasFail ? 'has-failures' : '';
-  const safeStatus = escapeHtml(r.status);
   const safeErrorSummary = escapeHtml(r.error_summary);
+  const restoreLink = restoreLinkForRun(r);
   const detailCell = r.error_summary
-    ? `<div class="detail-summary ${safeStatus}" title="${safeErrorSummary}">${safeErrorSummary}</div>`
+    ? `<div class="detail-summary ${escapeHtml(r.status)}" title="${safeErrorSummary}">${safeErrorSummary}</div>`
     : `<span style="color:var(--faint);font-size:11px;font-family:var(--mono)">—</span>`;
 
   return `<tr class="${rowClass}">
@@ -1113,7 +499,7 @@ function buildRunRow(r) {
     <td class="phases">
       <div class="phase">${chk(r.prereq_status == null ? null : r.prereq_status === 'SUCCESS' ? 1 : 0)}<span>pre</span></div>
       <div class="phase">${chk(r.verify_passed)}<span>verify</span></div>
-      <div class="phase">${chk(r.restore_test_passed)}<span>restore</span></div>
+      <a class="phase phase-link" href="${restoreLink.url}" title="View restore-test details for this backup" aria-label="${restoreLink.label}">${chk(r.restore_test_passed)}<span>restore</span></a>
       <div class="phase">${chk(r.catalog_updated)}<span>catalog</span></div>
       <div class="phase">${chk(r.par2_passed)}<span>par2</span></div>
       <div class="phase">${chk(r.postreq_status == null ? null : r.postreq_status === 'SUCCESS' ? 1 : 0)}<span>post</span></div>
@@ -1122,16 +508,31 @@ function buildRunRow(r) {
   </tr>`;
 }
 
-function buildDefSection(defName, runs) {
+function buildFocusedBackupDetail(run) {
+  const failedPhase = run.failed_phase ? escapeHtml(run.failed_phase) : '—';
+  const darExitCode = run.dar_exit_code != null ? escapeHtml(run.dar_exit_code) : '—';
+  const hasSummary = Boolean(run.error_summary);
+  const summary = hasSummary
+    ? escapeHtml(run.error_summary)
+    : 'No warning or error details were recorded.';
+  return `
+    <div class="focus-detail-header">
+      <span class="focus-detail-title">Backup details</span>
+      ${statusPill(run.status)}
+    </div>
+    <div class="focus-detail-meta">Failed phase: ${failedPhase} · DAR exit code: ${darExitCode}</div>
+    <div class="focus-detail-message${hasSummary ? '' : ' muted'}">${summary}</div>`;
+}
+
+function buildDefSection(defName, runs, metaLabel = null) {
   const lastRun = runs[0];
   const anyFailed = runs.some(r => r.inodes_failed > 0);
-  const totalFailedInDef = runs.reduce((a, r) => a + (r.inodes_failed || 0), 0);
-
+  const totalFailedInDef = runs.reduce((total, run) => total + (run.inodes_failed || 0), 0);
   const failedBadge = anyFailed
     ? `<span style="font-size:11px;color:var(--warning);font-family:var(--mono);margin-left:4px" title="failed inodes in last ${runs.length} runs">⚠ ${totalFailedInDef} failed inodes</span>`
     : '';
-
   const rows = runs.map(buildRunRow).join('');
+  const sectionMeta = metaLabel || `last ${runs.length} run${runs.length !== 1 ? 's' : ''}`;
 
   return `
     <div class="def-section">
@@ -1139,7 +540,7 @@ function buildDefSection(defName, runs) {
         <span class="def-name">${escapeHtml(defName)}</span>
         ${lastRun ? typeBadge(lastRun.backup_type) : ''}
         ${failedBadge}
-        <span class="def-meta">last ${runs.length} run${runs.length !== 1 ? 's' : ''}</span>
+        <span class="def-meta">${escapeHtml(sectionMeta)}</span>
       </div>
       <div class="run-table-scroll">
       <table class="run-table">
@@ -1161,143 +562,156 @@ function buildDefSection(defName, runs) {
     </div>`;
 }
 
-/* ── filter helpers ─────────────────────────────────────────────── */
-
-function filterDef() {
-  return document.getElementById('filter-def').value.trim();
-}
-
-function filterBackupType() {
-  return document.getElementById('filter-type').value.trim();
-}
-
-function filterRunLimit() {
-  if (document.getElementById('filter-all').checked) return null;
-  const n = parseInt(document.getElementById('filter-runs').value, 10);
-  return (Number.isFinite(n) && n >= 1) ? n : 3;
-}
-
-function filterPhaseExclusions() {
-  const prereq  = document.getElementById('filter-prereq').checked;
-  const postreq = document.getElementById('filter-postreq').checked;
-  return {
-    withAlias: [
-      !prereq  ? `(b.prereq_status IS NULL OR b.prereq_status = 'SUCCESS')`  : '',
-      !postreq ? `(b.postreq_status IS NULL OR b.postreq_status = 'SUCCESS')` : '',
-    ].filter(Boolean),
-    noAlias: [
-      !prereq  ? `(prereq_status IS NULL OR prereq_status = 'SUCCESS')`  : '',
-      !postreq ? `(postreq_status IS NULL OR postreq_status = 'SUCCESS')` : '',
-    ].filter(Boolean),
-    limitAlias: [
-      !prereq  ? `(b2.prereq_status IS NULL OR b2.prereq_status = 'SUCCESS')`  : '',
-      !postreq ? `(b2.postreq_status IS NULL OR b2.postreq_status = 'SUCCESS')` : '',
-    ].filter(Boolean),
-  };
-}
-
-function filterTimeRange() {
-  /* datetime-local gives local time; convert to UTC ISO for SQLite comparison.
-     run_started_at is stored as UTC ISO 8601, so datetime() normalises both
-     sides consistently. Returns { from: str|null, to: str|null }. */
-  function toUtcIso(localVal) {
-    if (!localVal) return null;
-    const d = new Date(localVal);
-    return isNaN(d) ? null : d.toISOString();
-  }
-  return {
-    from: toUtcIso(document.getElementById('filter-from').value),
-    to:   toUtcIso(document.getElementById('filter-to').value),
-  };
-}
-
-async function populateDefDropdown() {
-  try {
-    const rows = await query(
-      `SELECT DISTINCT backup_definition FROM backup_runs
-       WHERE archive_deleted_at IS NULL
-       ORDER BY backup_definition`
-    );
-    const sel = document.getElementById('filter-def');
-    const current = sel.value;
-    while (sel.options.length > 1) sel.remove(1);
-    for (const r of rows) {
-      const opt = document.createElement('option');
-      opt.value = r.backup_definition;
-      opt.textContent = r.backup_definition;
-      if (r.backup_definition === current) opt.selected = true;
-      sel.appendChild(opt);
-    }
-  } catch (_) { /* non-fatal — dropdown stays as-is */ }
-}
-
 /* ── main load ──────────────────────────────────────────────────── */
 
+function focusedStatusClass(status) {
+  return ['SUCCESS', 'WARNING', 'SKIPPED', 'FAILURE'].includes(status)
+    ? status
+    : 'UNKNOWN';
+}
+
+function setFocusedLayout(focus) {
+  document.querySelectorAll('.selection-only').forEach(element => {
+    element.hidden = focus.present;
+  });
+  document.getElementById('focus-banner').style.display = focus.present ? 'flex' : 'none';
+  if (!focus.present) return;
+  document.getElementById('focus-title').textContent = focus.invalid
+    ? 'Invalid backup link'
+    : `Backup #${focus.id}`;
+  document.getElementById('focus-meta').textContent = 'Focused backup overview';
+}
+
+function updateFocusHeading(run) {
+  document.getElementById('focus-title').textContent =
+    `${run.backup_definition} · ${run.backup_type} · ${fmtTs(run.run_started_at)}`;
+  document.getElementById('focus-meta').textContent =
+    run.archive_name || 'no archive produced';
+}
+
+function showOverviewEmptyState(title, message) {
+  document.getElementById('summary-cards').style.display = 'none';
+  document.getElementById('summary-cards').innerHTML = '';
+  document.getElementById('focused-backup-detail').style.display = 'none';
+  document.getElementById('focused-backup-detail').innerHTML = '';
+  document.getElementById('recent-runs-label').style.display = 'none';
+  document.getElementById('definitions').innerHTML = '';
+  document.getElementById('trends-section-label').style.display = 'none';
+  document.getElementById('trend-panels').style.display = 'none';
+  document.getElementById('trend-panels').innerHTML = '';
+  document.getElementById('empty-state-title').textContent = title;
+  document.getElementById('empty-state-message').textContent = message;
+  document.getElementById('empty-state').style.display = 'block';
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('content').style.display = 'block';
+}
+
+function renderFocusedBackup(run) {
+  const detail = document.getElementById('focused-backup-detail');
+  detail.className = `focus-detail ${focusedStatusClass(run.status)}`;
+  detail.innerHTML = buildFocusedBackupDetail(run);
+  detail.style.display = 'block';
+  document.getElementById('empty-state').style.display = 'none';
+  document.getElementById('summary-cards').style.display = 'none';
+  document.getElementById('summary-cards').innerHTML = '';
+  document.getElementById('trends-section-label').style.display = 'none';
+  document.getElementById('trend-panels').style.display = 'none';
+  document.getElementById('trend-panels').innerHTML = '';
+  document.getElementById('recent-runs-label').style.display = 'flex';
+  document.getElementById('recent-runs-label').textContent = 'Selected backup';
+  document.getElementById('definitions').innerHTML = buildDefSection(
+    run.backup_definition,
+    [run],
+    'focused backup',
+  );
+  updateFocusHeading(run);
+  document.getElementById('last-updated').textContent =
+    'updated ' + new Date().toLocaleTimeString() + ' ' + localTzAbbr();
+  document.getElementById('loading').style.display = 'none';
+  document.getElementById('content').style.display = 'block';
+}
+
+function refreshDashboardNavigation() {
+  const focus = parseBackupFocus();
+  const overview = document.getElementById('nav-overview');
+  const restore = document.getElementById('nav-restore-tests');
+  const focusBack = document.getElementById('focus-back');
+  const focusAll = document.getElementById('focus-all');
+  if (overview) {
+    overview.href = buildDashboardUrl(
+      DASHBOARD_VIEW_PAGES.overview,
+      { keepBackupId: focus.present },
+    );
+  }
+  if (restore) {
+    restore.href = buildDashboardUrl(
+      DASHBOARD_VIEW_PAGES['restore-tests'],
+      { keepBackupId: focus.present },
+    );
+  }
+  if (focusBack) {
+    focusBack.href = buildDashboardUrl(
+      DASHBOARD_VIEW_PAGES['restore-tests'],
+      { backupId: focus.id },
+    );
+  }
+  if (focusAll) {
+    focusAll.href = buildDashboardUrl(
+      DASHBOARD_VIEW_PAGES.overview,
+      { backupId: null },
+    );
+  }
+}
+
 async function loadAll() {
+  const focus = parseBackupFocus();
+  setFocusedLayout(focus);
+  refreshDashboardNavigation();
   document.getElementById('loading').style.display = 'block';
   document.getElementById('content').style.display = 'none';
   document.getElementById('error-msg').style.display = 'none';
 
   try {
+    if (focus.invalid) {
+      showOverviewEmptyState(
+        'Invalid backup link',
+        'The backup_id value must be a positive integer.',
+      );
+      return;
+    }
+    if (focus.present) {
+      syncCurrentDashboardUrl({ keepBackupId: true });
+      refreshDashboardNavigation();
+      const rows = await query(buildFocusedBackupSql(focus.id));
+      if (rows.length === 0) {
+        showOverviewEmptyState(
+          'Backup not found or no longer active',
+          `No active backup with ID ${focus.id} exists in this database.`,
+        );
+        return;
+      }
+      renderFocusedBackup(rows[0]);
+      return;
+    }
+
     await populateDefDropdown();
 
-    const def        = filterDef();
-    const backupType = filterBackupType();
-    const limit      = filterRunLimit();
-    const timeRange  = filterTimeRange();
-    const phase      = filterPhaseExclusions();
+    const state = readDashboardFilterState();
+    syncCurrentDashboardUrl({ backupId: null });
+    refreshDashboardNavigation();
 
-    const defClause  = def ? `AND b.backup_definition = '${def.replace(/'/g, "''")}'` : '';
-    const typeClause = backupType ? `AND b.backup_type = '${backupType.replace(/'/g, "''")}'` : '';
-    const limitTypeClause = backupType
-      ? `AND b2.backup_type = '${backupType.replace(/'/g, "''")}'`
-      : '';
-    const limitFromClause = timeRange.from
-      ? `AND datetime(b2.run_started_at) >= datetime('${timeRange.from}')`
-      : '';
-    const limitToClause = timeRange.to
-      ? `AND datetime(b2.run_started_at) <= datetime('${timeRange.to}')`
-      : '';
-    const limitPhaseClauses = phase.limitAlias.map(c => `AND ${c}`).join('\n               ');
-    const limitClause = limit != null
-      ? `AND (SELECT COUNT(*) FROM backup_runs b2
-             WHERE b2.backup_definition = b.backup_definition
-               AND b2.archive_deleted_at IS NULL
-               ${limitTypeClause}
-               ${limitFromClause}
-               ${limitToClause}
-               ${limitPhaseClauses}
-               AND (b2.run_started_at > b.run_started_at
-                    OR (b2.run_started_at = b.run_started_at AND b2.id > b.id))) < ${limit}`
-      : '';
-    const fromClause  = timeRange.from ? `AND datetime(b.run_started_at) >= datetime('${timeRange.from}')` : '';
-    const toClause    = timeRange.to   ? `AND datetime(b.run_started_at) <= datetime('${timeRange.to}')`   : '';
-    const phaseClauses = phase.withAlias.map(c => `AND ${c}`).join('\n        ');
-
+    const limitClause = buildRunLimitClause(state, 'b', 'b2');
+    const recentPredicates = buildBackupFilterPredicates(state, 'b');
     const recentSql = `
       SELECT b.*
       FROM backup_runs b
       WHERE 1=1
-        AND b.archive_deleted_at IS NULL
-        ${limitClause}
-        ${defClause}
-        ${typeClause}
-        ${fromClause}
-        ${toClause}
-        ${phaseClauses}
+        ${limitClause ? `AND ${limitClause}` : ''}
+        ${recentPredicates.map(clause => `AND ${clause}`).join('\n        ')}
       ORDER BY b.backup_definition, b.run_started_at DESC, b.id DESC
     `;
 
-    const trendWhere = [
-      `archive_deleted_at IS NULL`,
-      def          ? `backup_definition = '${def.replace(/'/g, "''")}'`         : '',
-      backupType   ? `backup_type = '${backupType.replace(/'/g, "''")}'`       : '',
-      timeRange.from ? `datetime(run_started_at) >= datetime('${timeRange.from}')` : '',
-      timeRange.to   ? `datetime(run_started_at) <= datetime('${timeRange.to}')`   : '',
-      ...phase.noAlias,
-    ].filter(Boolean).join(' AND ');
-    // Full filtered history for history summary cards and trend charts.
-    // The recent-run limit intentionally does not apply here.
+    const trendWhere = buildBackupFilterPredicates(state, '').join(' AND ');
     const trendSql = `
       SELECT id, run_started_at, backup_definition, backup_type,
              archive_size_bytes, status, inodes_saved, inodes_failed
@@ -1308,32 +722,33 @@ async function loadAll() {
 
     const [recentRows, trendRows] = await Promise.all([query(recentSql), query(trendSql)]);
 
-    // Counts use recent rows; latest-invocation/success cards use full filtered history.
+    document.getElementById('empty-state').style.display = 'none';
+    document.getElementById('focused-backup-detail').style.display = 'none';
+    document.getElementById('summary-cards').style.display = 'grid';
+    document.getElementById('trends-section-label').style.display = 'flex';
+    document.getElementById('trend-panels').style.display = 'grid';
     document.getElementById('summary-cards').innerHTML = buildSummaryCards(recentRows, trendRows);
-
-    // Trend panels
     _allTrendRuns = trendRows;
     buildTrendPanels(_currentGran);
 
-    // Recent run tables
     const grouped = {};
-    for (const r of recentRows) {
-      if (!grouped[r.backup_definition]) grouped[r.backup_definition] = [];
-      grouped[r.backup_definition].push(r);
+    for (const row of recentRows) {
+      if (!grouped[row.backup_definition]) grouped[row.backup_definition] = [];
+      grouped[row.backup_definition].push(row);
     }
 
-    const defHtml = Object.entries(grouped)
+    document.getElementById('definitions').innerHTML = Object.entries(grouped)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, runs]) => buildDefSection(name, runs))
       .join('');
 
-    document.getElementById('definitions').innerHTML = defHtml;
-
-    const limitLabel = limit != null ? `last ${limit} runs` : 'all runs';
-    const defLabel   = def ? ` · ${def}` : '';
-    const typeLabel  = backupType ? ` · ${backupType}` : '';
-    const fromLabel  = timeRange.from ? ` · from ${document.getElementById('filter-from').value}` : '';
-    const toLabel    = timeRange.to   ? ` · to ${document.getElementById('filter-to').value}`     : '';
+    const limitLabel = state.runs != null ? `last ${state.runs} runs` : 'all runs';
+    const defLabel = state.definition ? ` · ${state.definition}` : '';
+    const typeLabel = state.backupType ? ` · ${state.backupType}` : '';
+    const fromValue = document.getElementById('filter-from')?.value || '';
+    const toValue = document.getElementById('filter-to')?.value || '';
+    const fromLabel = state.timeRange.from ? ` · from ${fromValue}` : '';
+    const toLabel = state.timeRange.to ? ` · to ${toValue}` : '';
     document.getElementById('recent-runs-label').textContent =
       `Recent runs (${limitLabel}${defLabel}${typeLabel}${fromLabel}${toLabel})`;
 
@@ -1342,8 +757,8 @@ async function loadAll() {
 
     document.getElementById('loading').style.display = 'none';
     document.getElementById('content').style.display = 'block';
-
   } catch (err) {
+    console.error('Could not load dashboard data', err);
     document.getElementById('loading').style.display = 'none';
     document.getElementById('error-msg').style.display = 'block';
     document.getElementById('error-msg').innerHTML =
@@ -1353,35 +768,26 @@ async function loadAll() {
   }
 }
 
-/* ── granularity toggle ─────────────────────────────────────────── */
-
-document.querySelectorAll('.gran-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.gran-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    buildTrendPanels(btn.dataset.gran);
+document.querySelectorAll('.gran-btn').forEach(button => {
+  button.addEventListener('click', () => {
+    document.querySelectorAll('.gran-btn').forEach(item => item.classList.remove('active'));
+    button.classList.add('active');
+    buildTrendPanels(button.dataset.gran);
   });
 });
 
-/* ── "All" checkbox toggles the number input ────────────────────── */
-document.getElementById('filter-all').addEventListener('change', function() {
-  document.getElementById('filter-runs').disabled = this.checked;
-});
+async function initializeDashboard() {
+  applyDashboardConnectionParams();
+  configureDashboardControls(loadAll);
+  document.getElementById('config-bar').addEventListener('input', refreshDashboardNavigation);
+  document.getElementById('config-bar').addEventListener('change', refreshDashboardNavigation);
+  await populateDefDropdown({ useUrlDefinition: true });
+  applyDashboardFilterParams();
+  refreshDashboardNavigation();
+  await loadAll();
+}
 
-/* ── PREREQ / POSTREQ inclusion toggles ─────────────────────────── */
-document.getElementById('filter-prereq').addEventListener('change', loadAll);
-document.getElementById('filter-postreq').addEventListener('change', loadAll);
-
-/* ── auto-populate Datasette URL from query param ───────────────── */
-(function() {
-  const params = new URLSearchParams(window.location.search);
-  const ds = params.get('datasette');
-  if (ds) document.getElementById('ds-url').value = ds;
-  const database = params.get('database');
-  if (database) document.getElementById('ds-db').value = database;
-})();
-
-loadAll();
+initializeDashboard();
 </script>
 </body>
 </html>

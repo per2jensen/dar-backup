@@ -307,7 +307,8 @@ For a first-time visitor, the best next steps are:
 
 Every backup run writes structured metrics to a SQLite database. The built-in
 `dar-backup-dashboard` command fires up [datasette](https://datasette.io/) and
-opens the dashboard in your browser:
+opens the backup overview in your browser; use `--view restore-tests` to open
+the companion restore-test dashboard directly:
 
 [![dar-backup metrics dashboard](v2/doc/dar-backup-dashboard.png)](v2/doc/dar-backup-dashboard-full.png)
 

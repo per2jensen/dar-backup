@@ -788,11 +788,11 @@ def test_verify_failed_batch_falls_back_to_successful_individual_restores(
     assert all(item.metadata_matched is True for item in result.file_evidence)
 
 
-def test_verify_slice_coverage_rejects_slice_with_only_oversized_file(
+def test_verify_slice_coverage_warns_when_slice_has_only_oversized_file(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Fail rather than claim full coverage when filters exclude a data slice.
+    """Warn without failing the backup when filters exclude a data slice.
 
     Args:
         tmp_path: Isolated filesystem directory provided by pytest.
@@ -800,9 +800,6 @@ def test_verify_slice_coverage_rejects_slice_with_only_oversized_file(
 
     Returns:
         None.
-
-    Raises:
-        AssertionError: If verification silently accepts incomplete slice coverage.
     """
     source_dir = tmp_path / "source"
     source_dir.mkdir()
@@ -818,17 +815,21 @@ def test_verify_slice_coverage_rejects_slice_with_only_oversized_file(
         percentage=None,
     )
 
-    with caplog.at_level(logging.ERROR):
-        with pytest.raises(BackupError, match="could not cover data-bearing slice") as exc_info:
-            _run_verify_with_real_runner(args, config, archive_path, backup_definition)
+    with caplog.at_level(logging.WARNING):
+        result = _run_verify_with_real_runner(args, config, archive_path, backup_definition)
 
-    message = str(exc_info.value)
+    assert result.passed is True
+    assert result.restore_test_passed is None
+    assert result.files_verified == 0
+    message = result.warning_message
+    assert message is not None
+    assert "could not cover data-bearing slice" in message
     assert "MIN_SIZE_VERIFICATION_MB=0" in message
     assert "MAX_SIZE_VERIFICATION_MB=1" in message
     assert "inclusive size range" in message
     assert "RESTORETEST_EXCLUDE_*" in message
     assert any(
-        record.levelno == logging.ERROR and record.getMessage() == message
+        record.levelno == logging.WARNING and record.getMessage() == message
         for record in caplog.records
     )
 
@@ -881,10 +882,10 @@ def test_verify_slice_coverage_succeeds_when_no_files_are_eligible(
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
-def test_verify_slice_coverage_rejects_prefix_excluded_data_slices(
+def test_verify_slice_coverage_warns_when_prefix_excludes_data_slices(
     tmp_path: Path,
 ) -> None:
-    """Fail when a prefix filter removes the only file for some data slices.
+    """Warn when a prefix filter removes the only file for some data slices.
 
     Args:
         tmp_path: Isolated filesystem directory provided by pytest.
@@ -908,13 +909,95 @@ def test_verify_slice_coverage_rejects_prefix_excluded_data_slices(
     )
     config.restoretest_exclude_prefixes = ["excluded/"]
 
-    with pytest.raises(BackupError, match="could not cover data-bearing slice"):
-        _run_verify_with_real_runner(
-            args,
-            config,
-            archive_path,
-            backup_definition,
-        )
+    result = _run_verify_with_real_runner(
+        args,
+        config,
+        archive_path,
+        backup_definition,
+    )
+    assert result.passed is True
+    assert result.restore_test_passed is None
+    assert result.files_verified == 0
+    assert result.warning_message is not None
+    assert "could not cover data-bearing slice" in result.warning_message
+
+
+def test_verify_slice_coverage_warns_on_non_contiguous_slice_filenames(
+    tmp_path: Path,
+) -> None:
+    """Warn when physical slice names prevent trustworthy coverage accounting.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    (source_dir / "payload.bin").write_bytes(os.urandom(16 * 1024))
+    archive_path = tmp_path / "archive"
+    _create_archive(source_dir, archive_path)
+    (tmp_path / "archive.0.dar").write_bytes(b"invalid slice number")
+    args, config, backup_definition = _verification_inputs(
+        tmp_path,
+        source_dir,
+        archive_path,
+        max_size_mb=20,
+        percentage=100.0,
+    )
+
+    result = _run_verify_with_real_runner(
+        args,
+        config,
+        archive_path,
+        backup_definition,
+    )
+    assert result.passed is True
+    assert result.restore_test_passed is None
+    assert result.files_verified == 0
+    assert result.warning_message is not None
+    assert "requires one contiguous, unambiguous physical slice sequence" in result.warning_message
+    assert "invalid=(0,)" in result.warning_message
+
+
+def test_verify_restoretest_preparation_error_warns_without_failing_backup(
+    tmp_path: Path,
+) -> None:
+    """Restore-test preparation exceptions become warnings after archive integrity.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    (source_dir / "payload.bin").write_bytes(os.urandom(4096))
+    archive_path = tmp_path / "archive"
+    _create_archive(source_dir, archive_path)
+    args, config, backup_definition = _verification_inputs(
+        tmp_path,
+        source_dir,
+        archive_path,
+        max_size_mb=20,
+        percentage=100.0,
+    )
+    config.restoretest_max_files = 0
+
+    result = _run_verify_with_real_runner(
+        args,
+        config,
+        archive_path,
+        backup_definition,
+    )
+    assert result.passed is True
+    assert result.restore_test_passed is None
+    assert result.files_verified == 0
+    assert result.warning_message is not None
+    assert "Restore-test preparation failed" in result.warning_message
+    assert "RESTORETEST_MAX_FILES" in result.warning_message
 
 
 def test_verify_missing_interior_slice_cannot_report_coverage(
@@ -1336,8 +1419,8 @@ def test_verify_malformed_saved_name_uses_valid_same_slice_alternative(
     assert r"bad-\ufffd\ufffd.bin" in caplog.text
 
 
-def test_verify_malformed_only_payload_slice_fails_closed(tmp_path: Path) -> None:
-    """Reject coverage when a payload slice has no selectable pathname.
+def test_verify_malformed_only_payload_slice_records_warning(tmp_path: Path) -> None:
+    """Warn when a payload slice has no selectable pathname.
 
     Args:
         tmp_path: Isolated filesystem directory provided by pytest.
@@ -1362,16 +1445,18 @@ def test_verify_malformed_only_payload_slice_fails_closed(tmp_path: Path) -> Non
         percentage=100.0,
     )
 
-    with pytest.raises(
-        BackupError,
-        match="malformed or unrepresentable saved filenames",
-    ):
-        _run_verify_with_real_runner(
-            args,
-            config,
-            archive_path,
-            backup_definition,
-        )
+    result = _run_verify_with_real_runner(
+        args,
+        config,
+        archive_path,
+        backup_definition,
+    )
+    assert result.passed is True
+    assert result.restore_test_passed is None
+    assert result.files_verified == 0
+    assert result.warning_message is not None
+    assert "malformed or unrepresentable saved filenames" in result.warning_message
+    assert "affect unavailable slice(s) 1" in result.warning_message
 
 
 def test_catalog_ignores_malformed_referenced_name_in_incremental(

@@ -58,9 +58,11 @@ the phase did not run or no historical result exists. PRE and POST report the
 configured invocation-level prerequisite and post-requisite scripts. RESTORE is
 the sampled restore comparison within verification; it can be — when archive
 integrity passed but no saved file was eligible under the configured size and
-exclusion filters. PAR2 is — when PAR2 is disabled. DAR itself has no separate
-phase icon: its outcome is represented by the row status, DAR exit code, inode
-statistics, and Details text.
+exclusion filters, or when `--do-not-compare` skipped restore testing entirely.
+Every RESTORE phase entry is a link to the restore-test results for that exact
+backup. PAR2 is — when PAR2 is disabled. DAR itself has no separate phase icon:
+its outcome is represented by the row status, DAR exit code, inode statistics,
+and Details text.
 
 PRE and POST are shared by all definition rows produced by one command
 invocation. POST runs after each per-definition metrics row is initially
@@ -85,9 +87,15 @@ only newly recorded duplicate-archive invocations use the distinct outcome.
 ### Filtering the dashboard
 
 The filter bar can limit the dashboard by backup definition, backup type
-(`FULL`, `DIFF`, or `INCR`), local start/end time, and whether PREREQ or POSTREQ
+(`FULL`, `DIFF`, or `INCR`), local start/end date, and whether PREREQ or POSTREQ
 failures are included. These filters apply consistently to the summary cards,
 recent-run tables, and trend charts.
+
+**From** and **To** are inclusive local calendar dates. From selects the start
+of that local day (`00:00:00`), and To selects the end of that local day
+(`23:59:59.999`). Both boundaries are converted to UTC when compared with
+stored run timestamps and when written to the URL, so date ranges remain
+unambiguous across timezones and daylight-saving changes.
 
 The **Runs** value controls how many of the most recent matching runs are shown
 per backup definition. For example, selecting `FULL` with **Runs** set to `3`
@@ -105,6 +113,55 @@ limit. The successful-backup card accepts only strict `SUCCESS` rows, so newer
 Below the recent-run tables, one trend chart is rendered per backup definition,
 covering the full run history in the database.  See
 [Reading the trend charts](#reading-the-trend-charts) below.
+
+### Restore-test dashboard
+
+The companion restore-test dashboard shows the per-file evidence recorded in
+`restore_test_samples`. Open it from the **Restore tests** link in the dashboard
+header, by clicking any backup row's **RESTORE** phase entry, or directly with:
+
+```bash
+dar-backup-dashboard --view restore-tests
+```
+
+The standalone view supports the same definition, backup type, **Runs**, date
+range, and PREREQ/POSTREQ filters as the backup overview. It derives the exact
+same selected backup cohort before attaching restore-test samples. **Runs**
+still controls how many backup invocations are selected per definition; the
+additional **Max samples / backup** control limits only how many file rows are
+displayed under each backup. It defaults to five; select **All** to display
+every recorded sample.
+
+Summary counts and pass rates always use every recorded sample, regardless of
+the display limit. When a limit is active, sample rows are ordered `FAIL`,
+`SKIP`, then `PASS`, so a failure cannot be hidden behind passing rows. The
+page shows both the run-level `restore_test_passed` outcome and the separately
+recorded PASS / FAIL / SKIP sample totals.
+
+This page shows restore-test outcomes only: `PASS`, `FAIL`, or neutral
+`NOT RUN`. It does not repeat the backup's overall pipeline status; genuine
+backup failures remain visible on the backup overview. A missing restore-test
+result is not a failure by itself and may mean testing was disabled or no
+eligible files were available.
+
+Clicking a backup's **RESTORE** phase opens a focused view for that
+`backup_runs` row. The focused view keeps **← Backup overview** and **View all
+matching backups** links with the original selection preserved.
+
+The link works in both directions. Every backup block on the restore-test
+dashboard has a **Backup overview →** link that opens the backup overview
+focused on that exact `backup_id`. Focused overview hides cohort summaries,
+trend charts, and selection controls; preserves the filters for the return
+links; and shows the backup's full status, failed phase, DAR exit code, and
+untruncated `error_summary`. **← Restore tests** returns to that backup's
+restore-test details, while **View all matching backups** clears the focus and
+restores the normal filtered overview.
+
+Missing data is displayed as an explicit state rather than an error: no
+matching backups, no restore-test outcomes or sample rows, a focused backup
+that no longer exists, or a selected database without the restore-sample
+tables. Zero recorded outcomes display a pass rate of `N/A`. Genuine
+connectivity and query errors remain visible as errors.
 
 ### Reading the trend charts
 
@@ -192,8 +249,9 @@ pip install dar-backup[dashboard]
 ```
 
 This installs `datasette` as an optional dependency alongside `dar-backup`.
-The dashboard HTML, pinned Chart.js runtime, and third-party license texts are
-bundled inside the package—no browser download is needed.
+The dashboard HTML, shared CSS/JavaScript, pinned Chart.js runtime, and
+third-party license texts are bundled inside the package—no browser download
+is needed.
 
 ### Starting the dashboard
 
@@ -226,8 +284,14 @@ dar-backup-dashboard --db ~/dar-backup/dar-backup-metrics.db
 # Start on a different port
 dar-backup-dashboard --port 8010
 
+# Open the restore-test dashboard
+dar-backup-dashboard --view restore-tests
+
 # Headless — print URL only, useful in scripts
 dar-backup-dashboard --no-browser
+
+# Headless restore-test URL
+dar-backup-dashboard --view restore-tests --no-browser
 
 # Print the dashboard command version
 dar-backup-dashboard --version
@@ -235,13 +299,16 @@ dar-backup-dashboard --version
 
 ### How it works
 
-The dashboard is a self-contained static asset directory bundled below
-`dar_backup/data/`. It contains `dashboard.html`, a pinned local Chart.js file,
-and license notices. System UI and monospace fonts are used, so no web font is
-requested. When `dar-backup-dashboard` starts, it launches Datasette with
-`--static dashboard:<html_dir>` and serves the entry point at
-`http://127.0.0.1:<port>/dashboard/dashboard.html`. The Datasette base URL and
-the actual SQLite database name are appended as encoded query parameters, so
+The dashboards are a self-contained static asset directory bundled below
+`dar_backup/data/`. The directory contains the backup overview
+(`dashboard.html`), the restore-test view (`restore-tests.html`), their shared
+theme and query/filter helpers (`dashboard.css` and `dashboard-common.js`), a
+pinned local Chart.js runtime, and license notices. System UI and monospace
+fonts are used, so no web font is requested. When `dar-backup-dashboard`
+starts, it launches Datasette with `--static dashboard:<html_dir>` and opens
+either `/dashboard/dashboard.html` (the default) or
+`/dashboard/restore-tests.html` according to `--view`. The Datasette base URL
+and actual SQLite database name are appended as encoded query parameters, so
 both the standard database filename and custom `--db` filenames select the
 correct data source automatically.
 
@@ -258,8 +325,10 @@ Chart.js is pinned to version 4.6.1. The minified runtime and readable UMD
 bundle are shipped under `dar_backup/data/vendor/`; Chart.js embeds
 `@kurkle/color` 0.3.2. Both projects use the MIT license. Exact source URLs,
 source-tarball hashes, packaged-file hashes, versions, and license paths are
-recorded in `vendor/vendor-manifest.json`. Tests reject unlisted JavaScript,
-missing notices, version drift, and checksum drift.
+recorded in `vendor/vendor-manifest.json`. Tests reject unlisted vendored
+JavaScript, missing notices, version drift, and checksum drift. The project-written
+`dashboard-common.js` carries its own GPL license identifier and is not part of
+the third-party vendor manifest.
 
 Maintainers update the pinned files with:
 

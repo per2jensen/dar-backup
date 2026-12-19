@@ -48,7 +48,7 @@ Available options:
 --suppress-dar-msg                   Filter out this from the darrc: "-vt", "-vs", "-vd", "-vf", "-va"
 --log-level <level>                  `debug` or `trace`, default is `info`.
 --log-stdout                         Also print log messages to stdout.
---do-not-compare                     Do not compare restores to file system.
+--do-not-compare                     Skip restore-test sampling, restoration, and comparison; verify archive integrity only.
 --allow-unsafe-definition-names      Disable backup definition name validation (allows underscores or other characters).
 --preflight-check                    Run preflight checks and exit (runs automatically; this flag just exits after checks).
 --readme                             Print README.md and exit
@@ -160,7 +160,18 @@ Copies application log messages to standard output in addition to the configured
 
 #### `--do-not-compare`
 
-Skips the post-backup restore-and-compare verification step. Archive testing and the other configured backup phases still run, but source-versus-restore comparison results are not produced.
+Skips the entire post-backup restore-test phase. `dar -t` archive integrity verification still runs, and when archive integrity passes the remaining configured backup phases, catalogue registration, and PAR2 generation continue.
+
+With this option, dar-backup does **not**:
+
+- list the archive to select restore-test candidates;
+- restore any sample files to `TEST_RESTORE_DIR`;
+- compare restored content or metadata with the original files;
+- write `restore_test_samples` rows.
+
+The metrics row retains `verify_passed = 1`, leaves `restore_test_passed` and `files_verified` unset, and displays the RESTORE phase as `—`. Because no restore files are created, `TEST_RESTORE_DIR` is not cleaned for the run. The backup is still recorded as `SUCCESS` when archive integrity and the other configured phases pass.
+
+This option is not “restore without comparing”; it disables restore testing altogether.
 
 #### `--allow-unsafe-definition-names`
 
@@ -643,7 +654,7 @@ Prints the installed version and license information, then exits.
 
 ## Dar-backup-dashboard options
 
-Start Datasette and open the metrics dashboard in the browser.
+Start Datasette and open a bundled metrics dashboard in the browser.
 
 ```text
 -h, --help         Show command-line help and exit.
@@ -658,6 +669,8 @@ Start Datasette and open the metrics dashboard in the browser.
                    A nearby free port is used automatically if taken.
 --no-browser       Start Datasette but do not open a browser window.
                    Prints the dashboard URL to stdout instead.
+--view VIEW        Dashboard page to open: overview or restore-tests.
+                   Default: overview.
 ```
 
 ### Dar-backup-dashboard option details
@@ -685,3 +698,7 @@ Requests the Datasette listening port; the default is `8001`. If that port is oc
 #### `--no-browser`
 
 Starts Datasette without launching a browser and prints the dashboard URL to standard output instead.
+
+#### `--view <view>`
+
+Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard for the selected metrics database. The Datasette URL, database selection, port, and headless behaviour are otherwise unchanged.

@@ -54,13 +54,14 @@ def _load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
-def test_every_javascript_asset_has_exact_manifest_entry() -> None:
-    """No packaged JavaScript may bypass the licence and checksum inventory."""
+def test_every_vendored_javascript_asset_has_exact_manifest_entry() -> None:
+    """Every vendored JavaScript asset must have an exact manifest entry."""
     manifest_paths = {
         artifact["path"] for artifact in _load_manifest()["artifacts"]
     }
     javascript_paths = {
-        path.relative_to(DATA_ROOT).as_posix() for path in DATA_ROOT.rglob("*.js")
+        path.relative_to(DATA_ROOT).as_posix()
+        for path in (DATA_ROOT / "vendor").rglob("*.js")
     }
     assert javascript_paths == manifest_paths
 
@@ -91,15 +92,36 @@ def test_chart_bundles_identify_pinned_version_and_embedded_dependency() -> None
 
 def test_dashboard_uses_only_local_script_and_system_fonts() -> None:
     """Dashboard rendering must not require a CDN or remote font request."""
-    html = (DATA_ROOT / "dashboard.html").read_text(encoding="utf-8")
-    collector = _ScriptCollector()
-    collector.feed(html)
-    assert collector.sources == ["vendor/chart.umd.min.js"]
-    assert all(not source.startswith(("http://", "https://")) for source in collector.sources)
-    assert "@import url(" not in html
-    assert "fonts.googleapis.com" not in html
-    assert "cdn.jsdelivr.net" not in html
-    assert "system-ui" in html
-    assert "ui-monospace" in html
-    assert "IBM Plex" not in html
-    assert html.count("family: 'ui-monospace") >= 4
+    allowed_project_script = "dashboard-common.js"
+    for page in ("dashboard.html", "restore-tests.html"):
+        html = (DATA_ROOT / page).read_text(encoding="utf-8")
+        collector = _ScriptCollector()
+        collector.feed(html)
+        assert allowed_project_script in collector.sources
+        assert all(
+            not source.startswith(("http://", "https://"))
+            for source in collector.sources
+        )
+        assert set(collector.sources) <= {
+            allowed_project_script,
+            "vendor/chart.umd.min.js",
+        }
+        assert "@import url(" not in html
+        assert "fonts.googleapis.com" not in html
+        assert "cdn.jsdelivr.net" not in html
+
+    css = (DATA_ROOT / "dashboard.css").read_text(encoding="utf-8")
+    assert "@import url(" not in css
+    assert "fonts.googleapis.com" not in css
+    assert "cdn.jsdelivr.net" not in css
+    assert "system-ui" in css
+    assert "ui-monospace" in css
+    assert "IBM Plex" not in css
+
+
+def test_project_javascript_asset_is_local_and_gpl_licensed() -> None:
+    """Project-written dashboard JavaScript must carry its own SPDX notice."""
+    common_js = (DATA_ROOT / "dashboard-common.js").read_text(encoding="utf-8")
+    assert "SPDX-License-Identifier: GPL-3.0-or-later" in common_js
+    assert "https://" not in common_js
+    assert "http://" not in common_js

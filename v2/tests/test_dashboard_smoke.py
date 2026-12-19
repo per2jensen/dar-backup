@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -215,12 +216,57 @@ def test_dashboard_starts_and_serves_metrics_db(
         count = data["rows"][0][0]
         assert count >= 1, f"Expected ≥1 row in backup_runs via Datasette, got {count}"
 
+        schema_query = urllib.parse.urlencode({
+            "sql": (
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('backup_runs', 'restore_test_samples', "
+                "'restore_test_fail_reasons')"
+            ),
+            "_shape": "objects",
+        })
+        schema_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/{db_stem}.json?{schema_query}",
+            timeout=5,
+        )
+        table_names = {
+            row["name"] for row in json.loads(schema_response.read())["rows"]
+        }
+        assert table_names == {
+            "backup_runs",
+            "restore_test_samples",
+            "restore_test_fail_reasons",
+        }
+
         dashboard_response = urllib.request.urlopen(
             f"http://127.0.0.1:{port}/dashboard/dashboard.html",
             timeout=5,
         )
         dashboard_html = dashboard_response.read().decode("utf-8")
         assert 'src="vendor/chart.umd.min.js"' in dashboard_html
+        assert 'src="dashboard-common.js"' in dashboard_html
+
+        restore_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/dashboard/restore-tests.html",
+            timeout=5,
+        )
+        assert restore_response.status == 200
+        restore_html = restore_response.read().decode("utf-8")
+        assert 'src="dashboard-common.js"' in restore_html
+        assert 'href="dashboard.css"' in restore_html
+
+        common_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/dashboard/dashboard-common.js",
+            timeout=5,
+        )
+        assert common_response.status == 200
+        assert "function buildRestoreRunsSql" in common_response.read().decode("utf-8")
+
+        css_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/dashboard/dashboard.css",
+            timeout=5,
+        )
+        assert css_response.status == 200
+        assert "a.phase-link" in css_response.read().decode("utf-8")
 
         chart_response = urllib.request.urlopen(
             f"http://127.0.0.1:{port}/dashboard/vendor/chart.umd.min.js",

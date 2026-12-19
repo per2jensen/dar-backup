@@ -115,8 +115,11 @@ eligible files whose stored data collectively covers every slice containing
 regular-file data. Archive-only metadata and catalogue slices remain covered by
 the normal `dar -t` integrity test. If a data-bearing slice can only be reached
 through files rejected by the configured size or exclusion filters while other
-eligible files exist, verification fails instead of silently claiming full
-coverage. The error log identifies the uncovered slice numbers, prints the configured inclusive
+eligible files exist, restore testing is recorded as not run instead of
+silently claiming full coverage. After `dar -t` archive integrity passes, the
+backup records a non-fatal `WARNING`, leaves `restore_test_passed` unset, and
+continues catalogue registration and PAR2 generation. The warning identifies
+the uncovered slice numbers, prints the configured inclusive
 `MIN_SIZE_VERIFICATION_MB` through `MAX_SIZE_VERIFICATION_MB` range, and notes
 that `RESTORETEST_EXCLUDE_*` filters also apply. If no valid saved file in the
 entire archive is eligible, restore testing is not applicable: the run records a
@@ -129,8 +132,9 @@ saved-payload `dar -Txml` catalogue as the authoritative inventory and reconcile
 every regular file with `dar -Tslicing`. Referenced
 and deleted DIFF/INCR entries have no payload in the current archive and therefore
 do not require a slice mapping. Missing, unexpected, conflicting, malformed, or
-out-of-range mappings fail verification and report the detected DAR version plus
-bounded raw-output evidence. DAR versions do not select parser branches.
+out-of-range mappings prevent restore-test coverage, produce a non-fatal warning
+after archive integrity passes, and report the detected DAR version plus bounded
+raw-output evidence. DAR versions do not select parser branches.
 
 The opt-in inventory, eligibility calculation, and greedy coverage selection use
 a fresh temporary SQLite database that is removed after each verification. Only
@@ -144,7 +148,10 @@ path so individual failures remain diagnosable. Slice reporting distinguishes
 predicted coverage from files selected through `-Tslicing`, extraction coverage
 from files that actually appeared in the restore target, and verified coverage
 from files whose contents and configured metadata matched. Full verified coverage
-is required when `RESTORETEST_COVER_SLICES` is enabled.
+is required before claiming a positive restore-test result when
+`RESTORETEST_COVER_SLICES` is enabled; coverage gaps remain visible as
+`restore_test_passed=NULL` warnings instead of being reported as a pass or a
+backup failure.
 
 ### Instance lock directory
 
