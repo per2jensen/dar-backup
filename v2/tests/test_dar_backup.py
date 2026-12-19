@@ -6,7 +6,7 @@ from typing import Any
 from unittest.mock import patch
 from types import SimpleNamespace
 from dar_backup.util import BackupError
-from dar_backup.dar_backup import verify, BackupResult, VerifyResult
+from dar_backup.dar_backup import verify, BackupResult, RestoreTestMetrics, VerifyResult
 import dar_backup.dar_backup as db
 from unittest.mock import MagicMock, mock_open
 import subprocess
@@ -634,6 +634,20 @@ def test_perform_backup_records_partial_restoretest_success_and_continues(env):
             restore_test_passed=True,
             files_verified=2,
             warning_message=warning_message,
+            restore_metrics=RestoreTestMetrics(
+                eligible_files=5,
+                selected_files=2,
+                passed_files=2,
+                failed_files=0,
+                skipped_files=0,
+                slices_total=4,
+                slices_predicted=4,
+                slices_extracted=4,
+                slices_verified=3,
+                slices_unavailable=1,
+                unavailable_slice_numbers=(4,),
+                reason_code="PARTIAL_COVERAGE",
+            ),
         ),
     ), patch(
         "dar_backup.dar_backup.generic_backup",
@@ -677,9 +691,99 @@ def test_perform_backup_records_partial_restoretest_success_and_continues(env):
     assert captured_metrics[0]["verify_passed"] == 1
     assert captured_metrics[0]["restore_test_passed"] == 1
     assert captured_metrics[0]["files_verified"] == 2
+    assert captured_metrics[0]["restore_test_files_eligible"] == 5
+    assert captured_metrics[0]["restore_test_files_selected"] == 2
+    assert captured_metrics[0]["restore_test_files_passed"] == 2
+    assert captured_metrics[0]["restore_test_files_failed"] == 0
+    assert captured_metrics[0]["restore_test_slices_total"] == 4
+    assert captured_metrics[0]["restore_test_slices_verified"] == 3
+    assert captured_metrics[0]["restore_test_slices_unavailable"] == 1
+    assert captured_metrics[0]["restore_test_unavailable_slice_numbers"] == "[4]"
+    assert captured_metrics[0]["restore_test_reason_code"] == "PARTIAL_COVERAGE"
     assert captured_metrics[0]["catalog_updated"] == 1
     assert captured_metrics[0]["par2_passed"] == 1
     assert captured_metrics[0]["error_summary"] == warning_message
+
+
+@pytest.mark.parametrize(
+    "alternate_reference_archive",
+    [None, "test_FULL_2026-12-01"],
+)
+def test_perform_backup_records_diff_reference_archive(
+    env,
+    alternate_reference_archive: str | None,
+) -> None:
+    """Record the automatic or explicit DIFF reference archive in metrics.
+
+    Args:
+        env: Isolated backup test environment fixture.
+        alternate_reference_archive: Optional explicit reference archive name.
+
+    Returns:
+        None.
+    """
+    args = SimpleNamespace(
+        backup_definition="test.dcf",
+        alternate_reference_archive=alternate_reference_archive,
+        darrc=env.dar_rc,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=env.test_dir,
+        backup_dir=env.backup_dir,
+        metrics_db_path=None,
+        par2_enabled=False,
+    )
+    os.makedirs(config.backup_d_dir, exist_ok=True)
+    os.makedirs(config.backup_dir, exist_ok=True)
+    (Path(config.backup_d_dir) / "test.dcf").write_text("-R /\n", encoding="utf-8")
+    (Path(config.backup_dir) / "test_FULL_2026-12-01.1.dar").write_text(
+        "DAR FILE",
+        encoding="utf-8",
+    )
+    captured_metrics: list[dict] = []
+
+    def capture_metrics(metrics: dict, _config: SimpleNamespace) -> None:
+        """Capture the finalized metrics row.
+
+        Args:
+            metrics: Finalized metrics values.
+            _config: Unused configuration object.
+
+        Returns:
+            None.
+        """
+        captured_metrics.append(dict(metrics))
+
+    with patch(
+        "dar_backup.dar_backup.verify",
+        return_value=VerifyResult(
+            passed=True,
+            restore_test_passed=False,
+            files_verified=1,
+        ),
+    ), patch(
+        "dar_backup.dar_backup.generic_backup",
+        return_value=BackupResult(dar_exit_code=0, dar_stats={}),
+    ), patch(
+        "dar_backup.dar_backup._register_backup_catalog",
+        return_value=(True, None),
+    ), patch(
+        "dar_backup.dar_backup.create_backup_command",
+        return_value=["dar", "-c"],
+    ), patch("dar_backup.dar_backup.generate_par2_files"), patch(
+        "dar_backup.dar_backup._list_dar_slices",
+        return_value=["test_DIFF_2026-12-19.1.dar"],
+    ), patch("dar_backup.dar_backup.os.path.getsize", return_value=1024), patch(
+        "dar_backup.dar_backup.glob.glob",
+        return_value=["test_DIFF_2026-12-19.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.write_metrics_row",
+        side_effect=capture_metrics,
+    ), patch("dar_backup.dar_backup.logger"):
+        perform_backup(args, config, "DIFF", [])
+
+    assert captured_metrics[0]["backup_type"] == "DIFF"
+    assert captured_metrics[0]["reference_archive_name"] == "test_FULL_2026-12-01"
 
 
 def test_perform_backup_succeeds_when_write_metrics_row_raises(env):

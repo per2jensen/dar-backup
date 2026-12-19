@@ -117,6 +117,13 @@ async function detectMetricsTables() {
   return new Set(rows.map(row => row.name));
 }
 
+async function detectBackupRunColumns() {
+  const rows = await query(
+    `SELECT name FROM pragma_table_info('backup_runs')`
+  );
+  return new Set(rows.map(row => row.name));
+}
+
 /* ── summary and result rendering ───────────────────────────────── */
 
 function numberValue(value) {
@@ -202,8 +209,11 @@ function emptySampleMessage(run, samplesAvailable) {
   if (run.restore_test_passed == null) {
     return 'Restore testing was not run for this backup. This is not a restore-test failure; testing may be disabled or no eligible files may have been available.';
   }
-  if (numberValue(run.files_verified) > 0) {
-    return `The run recorded ${numberValue(run.files_verified)} selected file(s), but no per-file sample rows are available.`;
+  const selectedFiles = run.restore_test_files_selected != null
+    ? numberValue(run.restore_test_files_selected)
+    : numberValue(run.files_verified);
+  if (selectedFiles > 0) {
+    return `The run recorded ${selectedFiles} selected file(s), but no per-file sample rows are available.`;
   }
   return run.restore_test_passed === 0
     ? 'Restore testing failed, but no per-file sample rows are available.'
@@ -221,9 +231,43 @@ function buildBackupRestoreBlock(run, samples, samplesAvailable) {
   const samplesFail = numberValue(run.samples_fail);
   const samplesSkip = numberValue(run.samples_skip);
   const archiveName = run.archive_name || 'no archive produced';
-  const counts = samplesTotal > 0
-    ? `${samplesTotal} recorded · ${samplesPass} PASS · ${samplesFail} FAIL · ${samplesSkip} SKIP`
-    : 'No recorded samples';
+  const hasRestoreCounts = run.restore_test_files_selected != null;
+  const selectedFiles = hasRestoreCounts
+    ? numberValue(run.restore_test_files_selected)
+    : numberValue(run.files_verified);
+  const passedFiles = hasRestoreCounts
+    ? numberValue(run.restore_test_files_passed)
+    : samplesPass;
+  const failedFiles = hasRestoreCounts
+    ? numberValue(run.restore_test_files_failed)
+    : samplesFail;
+  const skippedFiles = hasRestoreCounts
+    ? numberValue(run.restore_test_files_skipped)
+    : samplesSkip;
+  const fileCounts = hasRestoreCounts
+    ? `${selectedFiles} selected · ${passedFiles} PASS · ${failedFiles} FAIL · ${skippedFiles} SKIP`
+    : samplesTotal > 0
+      ? `${samplesTotal} recorded · ${samplesPass} PASS · ${samplesFail} FAIL · ${samplesSkip} SKIP`
+      : 'No recorded samples';
+  let coverage = '';
+  if (run.restore_test_slices_total != null) {
+    const verifiedSlices = numberValue(run.restore_test_slices_verified);
+    const totalSlices = numberValue(run.restore_test_slices_total);
+    coverage = ` · ${verifiedSlices}/${totalSlices} slices verified`;
+    if (numberValue(run.restore_test_slices_unavailable) > 0) {
+      let unavailable = [];
+      try {
+        const parsed = JSON.parse(run.restore_test_unavailable_slice_numbers || '[]');
+        if (Array.isArray(parsed)) unavailable = parsed;
+      } catch (_error) {
+        unavailable = [];
+      }
+      coverage += unavailable.length > 0
+        ? ` · unavailable: ${unavailable.join(', ')}`
+        : ` · unavailable: ${numberValue(run.restore_test_slices_unavailable)}`;
+    }
+  }
+  const counts = `${fileCounts}${coverage}`;
 
   let sampleContent = '';
   if (samples.length > 0) {
@@ -395,8 +439,15 @@ async function loadRestoreTests() {
     }
 
     const samplesAvailable = tables.has('restore_test_samples');
+    const backupColumns = await detectBackupRunColumns();
+    const restoreMetricsAvailable = backupColumns.has('restore_test_files_selected');
     const runs = await query(
-      buildRestoreRunsSql(state, focus.id, samplesAvailable),
+      buildRestoreRunsSql(
+        state,
+        focus.id,
+        samplesAvailable,
+        restoreMetricsAvailable,
+      ),
     );
 
     if (runs.length === 0) {

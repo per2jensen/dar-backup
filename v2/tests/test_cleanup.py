@@ -1216,7 +1216,93 @@ def test_delete_archive_all_slices_deleted_removes_catalog_and_returns_true(
             "SELECT archive_deleted_at FROM backup_runs WHERE archive_name = ?",
             (archive_name,),
         ).fetchone()[0]
+        conn.row_factory = sqlite3.Row
+        cleanup_row = conn.execute(
+            "SELECT * FROM cleanup_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     assert deleted_at is not None
+    assert cleanup_row["status"] == "SUCCESS"
+    assert cleanup_row["mode"] == "SPECIFIC"
+    assert cleanup_row["dry_run"] == 0
+    assert cleanup_row["slices_matched"] == 2
+    assert cleanup_row["slices_deleted"] == 2
+    assert cleanup_row["slices_failed"] == 0
+    assert cleanup_row["bytes_deleted"] == 8
+    assert cleanup_row["catalog_removed"] == 1
+    assert cleanup_row["metrics_marked"] == 1
+
+
+def test_delete_old_backups_records_age_cleanup_audit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Age-based cleanup records mode, threshold, and deletion counts."""
+    import dar_backup.cleanup as cleanup
+
+    archive_name = f"example_DIFF_{date_100_days_ago}"
+    slice_path = tmp_path / f"{archive_name}.1.dar"
+    slice_path.write_text("old archive", encoding="utf-8")
+    metrics_db = tmp_path / "metrics.db"
+    config_settings = create_metrics_archive_row(metrics_db, archive_name)
+    monkeypatch.setattr(cleanup, "logger", MagicMock())
+    monkeypatch.setattr(cleanup, "delete_catalog", MagicMock(return_value=True))
+    monkeypatch.setattr(cleanup, "_delete_par2_files", MagicMock(return_value=True))
+
+    result = cleanup.delete_old_backups(
+        str(tmp_path),
+        age=30,
+        backup_type="DIFF",
+        args=SimpleNamespace(dry_run=False, config_file="/dev/null"),
+        backup_definition="example",
+        config_settings=config_settings,
+    )
+
+    assert result is True
+    assert not slice_path.exists()
+    with closing(sqlite3.connect(metrics_db)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM cleanup_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row["mode"] == "AGE_DIFF"
+    assert row["threshold_days"] == 30
+    assert row["slices_deleted"] == 1
+    assert row["status"] == "SUCCESS"
+
+
+def test_cleanup_audit_records_skipped_confirmation(tmp_path: Path) -> None:
+    """A declined FULL confirmation is retained as a skipped audit row."""
+    import dar_backup.cleanup as cleanup
+
+    metrics_db = tmp_path / "metrics.db"
+    config_settings = SimpleNamespace(metrics_db_path=str(metrics_db))
+    cleanup._write_cleanup_audit(
+        config_settings=config_settings,
+        run_id="skipped-run",
+        started_at=datetime.now().astimezone(),
+        mode="SPECIFIC",
+        dry_run=False,
+        backup_definition="example",
+        archive_name="example_FULL_2026-01-01",
+        threshold_days=None,
+        status="SKIPPED",
+        slices_matched=0,
+        slices_deleted=0,
+        slices_failed=0,
+        par2_stats=cleanup.Par2CleanupStats(),
+        catalog_removed=None,
+        metrics_marked=None,
+        bytes_deleted=0,
+        free_bytes_before=None,
+        free_bytes_after=None,
+        error_messages=["FULL archive deletion was not confirmed"],
+    )
+    with closing(sqlite3.connect(metrics_db)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM cleanup_runs").fetchone()
+    assert row["status"] == "SKIPPED"
+    assert row["archive_type"] == "FULL"
+    assert "not confirmed" in row["error_summary"]
 
 
 def test_delete_archive_dry_run_preserves_active_metrics_row(tmp_path: Path) -> None:
@@ -1250,7 +1336,16 @@ def test_delete_archive_dry_run_preserves_active_metrics_row(tmp_path: Path) -> 
             "SELECT archive_deleted_at FROM backup_runs WHERE archive_name = ?",
             (archive_name,),
         ).fetchone()[0]
+        conn.row_factory = sqlite3.Row
+        cleanup_row = conn.execute(
+            "SELECT * FROM cleanup_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     assert deleted_at is None
+    assert cleanup_row["status"] == "DRY_RUN"
+    assert cleanup_row["dry_run"] == 1
+    assert cleanup_row["slices_matched"] == 1
+    assert cleanup_row["slices_deleted"] == 0
+    assert cleanup_row["bytes_deleted"] == 0
 
 
 def test_delete_archive_total_slice_failure_preserves_active_metrics_row(
@@ -1298,7 +1393,15 @@ def test_delete_archive_total_slice_failure_preserves_active_metrics_row(
             "SELECT archive_deleted_at FROM backup_runs WHERE archive_name = ?",
             (archive_name,),
         ).fetchone()[0]
+        conn.row_factory = sqlite3.Row
+        cleanup_row = conn.execute(
+            "SELECT * FROM cleanup_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     assert deleted_at is None
+    assert cleanup_row["status"] == "FAILURE"
+    assert cleanup_row["slices_matched"] == 1
+    assert cleanup_row["slices_deleted"] == 0
+    assert cleanup_row["slices_failed"] == 1
 
 
 def test_delete_archive_partial_slice_failure_removes_catalog_and_returns_false(
@@ -1353,6 +1456,15 @@ def test_delete_archive_partial_slice_failure_removes_catalog_and_returns_false(
     assert not deleted_slice.exists()
     assert remaining_slice.exists()
     delete_catalog.assert_called_once()
+    with closing(sqlite3.connect(metrics_db)) as conn:
+        conn.row_factory = sqlite3.Row
+        cleanup_row = conn.execute(
+            "SELECT * FROM cleanup_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert cleanup_row["status"] == "PARTIAL"
+    assert cleanup_row["slices_matched"] == 2
+    assert cleanup_row["slices_deleted"] == 1
+    assert cleanup_row["slices_failed"] == 1
     assert "deleted 1 of 2 DAR slices" in caplog.text
     assert str(remaining_slice) in caplog.text
     assert "catalog entry will be removed" in caplog.text.lower()

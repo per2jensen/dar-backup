@@ -394,6 +394,7 @@ later cleanup timestamps only rows that are active at that time.
 | `backup_type` | TEXT | `FULL`, `DIFF`, or `INCR`. |
 | `archive_name` | TEXT | Base name of the dar archive, e.g. `homedir_FULL_2025-11-22`. |
 | `archive_deleted_at` | TEXT | ISO-8601 cleanup timestamp, or NULL while the archive remains active. |
+| `reference_archive_name` | TEXT | Immediate FULL/DIFF parent selected for a DIFF or INCR backup; NULL for FULL archives, unresolved failures, and historical rows. |
 | `hostname` | TEXT | Hostname of the machine that ran the backup (`socket.gethostname()`). |
 | `dar_backup_version` | TEXT | dar-backup version string. |
 | `dar_version` | TEXT | dar version string. |
@@ -431,8 +432,25 @@ later cleanup timestamps only rows that are active at that time.
 | `archive_size_bytes` | INTEGER | Total size of all `.dar` slice files in bytes, or NULL when no archive was measured, including skipped invocations. |
 | `num_slices` | INTEGER | Number of dar archive slices, or NULL when no archive was measured, including skipped invocations. |
 | `par2_size_bytes` | INTEGER | Total size of all `.par2` files in bytes, or NULL when no par2 output was measured. |
-| `files_verified` | INTEGER | Number of files verified during the restore-comparison phase, or NULL when no files were compared. |
+| `files_verified` | INTEGER | Legacy selected-file count retained for compatibility. New queries should use the explicit `restore_test_files_*` columns below. |
 | `backup_dir_free_bytes` | INTEGER | Free space on the backup destination when this definition finishes, after archive and enabled PAR2 work. NULL if the filesystem query fails. |
+
+#### Restore-test metrics
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `restore_test_files_eligible` | INTEGER | Files remaining after restore-test size and exclusion filters, or NULL when eligibility was not evaluated. |
+| `restore_test_files_selected` | INTEGER | Files selected for restore testing. |
+| `restore_test_files_passed` | INTEGER | Files whose content and configured metadata comparison passed. |
+| `restore_test_files_failed` | INTEGER | Files whose restore comparison failed. |
+| `restore_test_files_skipped` | INTEGER | Files recorded as skipped. |
+| `restore_test_slices_total` | INTEGER | Data-bearing DAR slices, or NULL when slice coverage was not evaluated. |
+| `restore_test_slices_predicted` | INTEGER | Slices predicted to be covered by selected files. |
+| `restore_test_slices_extracted` | INTEGER | Slices whose selected files appeared in the restore target. |
+| `restore_test_slices_verified` | INTEGER | Slices whose selected files passed comparison. |
+| `restore_test_slices_unavailable` | INTEGER | Data slices no eligible file could cover under the configured filters. |
+| `restore_test_unavailable_slice_numbers` | TEXT | JSON array of unavailable slice numbers; `[]` for evaluated full coverage, NULL when coverage was not evaluated. |
+| `restore_test_reason_code` | TEXT | Machine-readable reason such as `NOT_REQUESTED`, `NO_ELIGIBLE_FILES`, `COMPLETED`, `PARTIAL_COVERAGE`, `SLICE_INSPECTION_ERROR`, `SLICE_SEQUENCE_ERROR`, `CATALOGUE_ERROR`, or `FAILURE`. |
 
 #### dar inode statistics
 
@@ -476,15 +494,16 @@ backup is never affected.
 
 ### Restore-test sample rows
 
-When advanced restore comparison selects files, `restore_test_samples` records
-one row per selected path. `run_id` links a sample to its `backup_runs` row;
+When restore comparison selects files, `restore_test_samples` records one row per
+selected path. `run_id` links a sample to its `backup_runs` or
+`verification_runs` row;
 `backup_definition` and `archive_name` retain useful context even when querying
 the sample table directly.
 
 | Column | Type | Description |
 | --- | --- | --- |
 | `id` | INTEGER | Auto-incrementing primary key. |
-| `run_id` | TEXT | Invocation UUID shared with `backup_runs.run_id`. |
+| `run_id` | TEXT | Invocation UUID shared with `backup_runs.run_id` or `verification_runs.run_id`. |
 | `backup_definition` | TEXT | Definition tested. |
 | `archive_name` | TEXT | Archive from which the path was restored. |
 | `file_path` | TEXT | Selected path. |
@@ -501,6 +520,38 @@ eligible candidates has no sample rows and records `restore_test_passed` as
 NULL. A run with filter-created partial slice coverage still writes sample rows
 and records the restore comparison outcome while retaining the coverage warning
 in `error_summary`.
+
+### Standalone verification runs
+
+Each `dar-backup --verify-archive` operation that resolves to a valid archive
+appends one `verification_runs` row instead of creating a fabricated
+`backup_runs` row.
+
+| Column group | Columns |
+| --- | --- |
+| Identity | `id`, `run_id`, `backup_definition`, `archive_name`, `archive_type`, `archive_path` |
+| Timing | `started_at`, `finished_at`, `duration_secs` |
+| Outcome | `status` (`SUCCESS`, `WARNING`, `FAILURE`), `integrity_passed`, `restore_test_passed`, `error_summary` |
+| Restore-test metrics | `restore_test_files_eligible`, `restore_test_files_selected`, `restore_test_files_passed`, `restore_test_files_failed`, `restore_test_files_skipped`, `restore_test_slices_total`, `restore_test_slices_predicted`, `restore_test_slices_extracted`, `restore_test_slices_verified`, `restore_test_slices_unavailable`, `restore_test_unavailable_slice_numbers`, `restore_test_reason_code` |
+| Provenance | `hostname`, `dar_backup_version`, `dar_version` |
+
+### Cleanup runs
+
+`cleanup_runs` records one row per archive cleanup action. All rows produced by
+one cleanup invocation share a `run_id`; `GROUP BY run_id` provides an
+invocation-level summary.
+
+| Column group | Columns |
+| --- | --- |
+| Identity and mode | `id`, `run_id`, `started_at`, `finished_at`, `duration_secs`, `mode` (`AGE_DIFF`, `AGE_INCR`, `SPECIFIC`), `dry_run`, `backup_definition`, `archive_name`, `archive_type`, `threshold_days` |
+| Outcome | `status` (`SUCCESS`, `PARTIAL`, `FAILURE`, `DRY_RUN`, `SKIPPED`), `error_summary` |
+| Deletion totals | `slices_matched`, `slices_deleted`, `slices_failed`, `par2_files_matched`, `par2_files_deleted`, `par2_files_failed`, `catalog_removed`, `metrics_marked`, `bytes_deleted` |
+| Capacity and provenance | `backup_dir_free_bytes_before`, `backup_dir_free_bytes_after`, `hostname`, `dar_backup_version` |
+
+Database migration backfills selected/passed/failed/skipped restore-test counts
+from existing `restore_test_samples` rows when possible. Eligible-file counts,
+slice coverage, and historical reference archives remain `NULL` because they
+cannot be reconstructed reliably.
 
 ---
 

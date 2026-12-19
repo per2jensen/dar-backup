@@ -350,14 +350,28 @@ function buildFocusedBackupSql(focusedBackupId) {
             AND b.id = ${backupId}`;
 }
 
-function buildRestoreRunsSql(state, focusedBackupId, hasSamples) {
+function buildRestoreRunsSql(state, focusedBackupId, hasSamples, hasRestoreMetrics = false) {
   const selectedRuns = buildSelectedRunsCte(state, focusedBackupId);
+  const restoreMetricsColumns = hasRestoreMetrics
+    ? `r.restore_test_files_selected, r.restore_test_files_passed,
+       r.restore_test_files_failed, r.restore_test_files_skipped,
+       r.restore_test_slices_total, r.restore_test_slices_verified,
+       r.restore_test_slices_unavailable,
+       r.restore_test_unavailable_slice_numbers,
+       r.restore_test_reason_code`
+    : `NULL AS restore_test_files_selected, NULL AS restore_test_files_passed,
+       NULL AS restore_test_files_failed, NULL AS restore_test_files_skipped,
+       NULL AS restore_test_slices_total, NULL AS restore_test_slices_verified,
+       NULL AS restore_test_slices_unavailable,
+       NULL AS restore_test_unavailable_slice_numbers,
+       NULL AS restore_test_reason_code`;
   if (hasSamples) {
     return `WITH selected_runs AS (
       ${selectedRuns}
     )
     SELECT r.id, r.run_id, r.backup_definition, r.backup_type, r.archive_name,
            r.run_started_at, r.status, r.restore_test_passed, r.files_verified,
+           ${restoreMetricsColumns},
            COUNT(s.id) AS samples_total,
            COALESCE(SUM(CASE WHEN s.result = 'PASS' THEN 1 ELSE 0 END), 0) AS samples_pass,
            COALESCE(SUM(CASE WHEN s.result = 'FAIL' THEN 1 ELSE 0 END), 0) AS samples_fail,
@@ -375,6 +389,7 @@ function buildRestoreRunsSql(state, focusedBackupId, hasSamples) {
   )
   SELECT r.id, r.run_id, r.backup_definition, r.backup_type, r.archive_name,
          r.run_started_at, r.status, r.restore_test_passed, r.files_verified,
+         ${restoreMetricsColumns},
          0 AS samples_total, 0 AS samples_pass, 0 AS samples_fail, 0 AS samples_skip
   FROM selected_runs r
   ORDER BY r.backup_definition, r.run_started_at DESC, r.id DESC`;

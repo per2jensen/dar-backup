@@ -23,7 +23,9 @@ from dar_backup.util import (
     _METRICS_MIGRATIONS,
     ensure_metrics_db,
     mark_archive_metrics_deleted,
+    write_cleanup_run,
     write_metrics_row,
+    write_verification_run,
 )
 from dar_backup.config_settings import ConfigSettings
 
@@ -38,6 +40,7 @@ _FULL_METRICS = {
     "backup_definition":  "test-def",
     "backup_type":        "FULL",
     "archive_name":       "test-def_FULL_2026-03-10",
+    "reference_archive_name": None,
     "dar_backup_version": "1.0.0",
     "dar_version":        "2.7.5",
     "run_started_at":     "2026-03-10T10:00:00Z",
@@ -58,6 +61,18 @@ _FULL_METRICS = {
     "num_slices":         1,
     "par2_size_bytes":    104857,
     "files_verified":     5,
+    "restore_test_files_eligible": 10,
+    "restore_test_files_selected": 5,
+    "restore_test_files_passed": 4,
+    "restore_test_files_failed": 1,
+    "restore_test_files_skipped": 0,
+    "restore_test_slices_total": 4,
+    "restore_test_slices_predicted": 4,
+    "restore_test_slices_extracted": 4,
+    "restore_test_slices_verified": 3,
+    "restore_test_slices_unavailable": 0,
+    "restore_test_unavailable_slice_numbers": "[]",
+    "restore_test_reason_code": "FAILURE",
     "backup_dir_free_bytes": 10737418240,
     "hostname":                      "testhost",
     "inodes_saved":                  6581,
@@ -232,6 +247,162 @@ def test_ensure_metrics_db_is_idempotent(tmp_path):
     with closing(sqlite3.connect(db)) as conn:
         count = conn.execute("SELECT count(*) FROM backup_runs").fetchone()[0]
     assert count == 0
+
+
+def test_ensure_metrics_db_creates_audit_tables_and_indexes(tmp_path):
+    """Create verification/cleanup audit tables and supporting indexes."""
+    db = str(tmp_path / "metrics.db")
+    ensure_metrics_db(db)
+    with closing(sqlite3.connect(db)) as conn:
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        indexes = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+    assert {"verification_runs", "cleanup_runs"} <= tables
+    assert {
+        "idx_runs_run_id",
+        "idx_samples_run_archive",
+        "idx_verification_runs_run_id",
+        "idx_verification_runs_archive",
+        "idx_cleanup_runs_run_id",
+        "idx_cleanup_runs_archive",
+    } <= indexes
+
+
+def test_ensure_metrics_db_backfills_restore_counts_from_samples(tmp_path):
+    """Backfill exact file result counts for a pre-coverage database."""
+    db = str(tmp_path / "metrics.db")
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(_OLD_SCHEMA_DDL)
+        conn.execute("ALTER TABLE backup_runs ADD COLUMN run_id TEXT")
+        conn.execute(
+            """
+            CREATE TABLE restore_test_samples (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                backup_definition TEXT NOT NULL,
+                archive_name TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                file_size_bytes INTEGER,
+                result TEXT NOT NULL,
+                fail_reason_id INTEGER,
+                fail_detail TEXT,
+                tested_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO backup_runs (
+                backup_definition, backup_type, archive_name, run_id,
+                run_started_at, status, files_verified
+            ) VALUES ('legacy', 'FULL', 'legacy_FULL_2026-01-01', 'run-1',
+                      '2026-01-01T00:00:00Z', 'WARNING', 4)
+            """
+        )
+        conn.executemany(
+            """
+            INSERT INTO restore_test_samples (
+                run_id, backup_definition, archive_name, file_path,
+                result, tested_at
+            ) VALUES ('run-1', 'legacy', 'legacy_FULL_2026-01-01', ?, ?, ?)
+            """,
+            [
+                ("/a", "PASS", "2026-01-01T00:01:00Z"),
+                ("/b", "PASS", "2026-01-01T00:01:00Z"),
+                ("/c", "FAIL", "2026-01-01T00:01:00Z"),
+                ("/d", "SKIP", "2026-01-01T00:01:00Z"),
+            ],
+        )
+        conn.commit()
+
+    ensure_metrics_db(db)
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            """
+            SELECT restore_test_files_selected, restore_test_files_passed,
+                   restore_test_files_failed, restore_test_files_skipped,
+                   restore_test_files_eligible, restore_test_slices_total
+            FROM backup_runs
+            """
+        ).fetchone()
+    assert row["restore_test_files_selected"] == 4
+    assert row["restore_test_files_passed"] == 2
+    assert row["restore_test_files_failed"] == 1
+    assert row["restore_test_files_skipped"] == 1
+    assert row["restore_test_files_eligible"] is None
+    assert row["restore_test_slices_total"] is None
+
+
+def test_write_verification_and_cleanup_audit_rows(tmp_path):
+    """Persist standalone verification and cleanup audit rows."""
+    db = str(tmp_path / "metrics.db")
+    cfg = _cfg(db)
+    write_verification_run(
+        {
+            "run_id": "verification-run-1",
+            "backup_definition": "media-files",
+            "archive_name": "media-files_DIFF_2026-12-19",
+            "archive_type": "DIFF",
+            "archive_path": "/mnt/dar/media-files_DIFF_2026-12-19",
+            "started_at": "2026-12-19T12:00:00+00:00",
+            "finished_at": "2026-12-19T12:10:00+00:00",
+            "duration_secs": 600.0,
+            "status": "WARNING",
+            "integrity_passed": 1,
+            "restore_test_passed": 1,
+            "restore_test_files_selected": 100,
+            "restore_test_files_passed": 100,
+            "restore_test_slices_unavailable": 5,
+            "restore_test_unavailable_slice_numbers": "[8,9,10,11,12]",
+            "restore_test_reason_code": "PARTIAL_COVERAGE",
+        },
+        cfg,
+    )
+    write_cleanup_run(
+        {
+            "run_id": "cleanup-run-1",
+            "started_at": "2026-12-19T13:00:00+00:00",
+            "finished_at": "2026-12-19T13:01:00+00:00",
+            "duration_secs": 60.0,
+            "mode": "AGE_DIFF",
+            "dry_run": 0,
+            "archive_name": "media-files_DIFF_2026-11-01",
+            "status": "SUCCESS",
+            "slices_matched": 4,
+            "slices_deleted": 4,
+            "slices_failed": 0,
+            "bytes_deleted": 4096,
+        },
+        cfg,
+    )
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = sqlite3.Row
+        verification = conn.execute(
+            "SELECT * FROM verification_runs WHERE run_id = 'verification-run-1'"
+        ).fetchone()
+        cleanup = conn.execute(
+            "SELECT * FROM cleanup_runs WHERE run_id = 'cleanup-run-1'"
+        ).fetchone()
+    assert verification["status"] == "WARNING"
+    assert verification["restore_test_unavailable_slice_numbers"] == "[8,9,10,11,12]"
+    assert verification["restore_test_reason_code"] == "PARTIAL_COVERAGE"
+    assert cleanup["status"] == "SUCCESS"
+    assert cleanup["slices_deleted"] == 4
+    assert cleanup["bytes_deleted"] == 4096
+
+
+def test_audit_writers_are_noop_without_metrics_path():
+    """Audit writers remain safe when metrics are disabled or invalid."""
+    write_verification_run({}, SimpleNamespace())
+    write_cleanup_run({}, SimpleNamespace())
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +589,12 @@ def test_write_metrics_row_values_round_trip(tmp_path):
     assert row["archive_size_bytes"] == 1048576
     assert row["num_slices"]         == 1
     assert row["files_verified"]     == 5
+    assert row["restore_test_files_eligible"] == 10
+    assert row["restore_test_files_selected"] == 5
+    assert row["restore_test_files_passed"] == 4
+    assert row["restore_test_files_failed"] == 1
+    assert row["restore_test_slices_verified"] == 3
+    assert row["restore_test_reason_code"] == "FAILURE"
 
 
 def test_write_metrics_row_multiple_rows_accumulate(tmp_path):
@@ -792,6 +969,15 @@ _EXPECTED_COLUMNS = {
     "catalog_updated", "verify_passed", "restore_test_passed", "par2_passed",
     "archive_size_bytes", "num_slices", "par2_size_bytes",
     "files_verified", "backup_dir_free_bytes",
+    "reference_archive_name",
+    "restore_test_files_eligible", "restore_test_files_selected",
+    "restore_test_files_passed", "restore_test_files_failed",
+    "restore_test_files_skipped",
+    "restore_test_slices_total", "restore_test_slices_predicted",
+    "restore_test_slices_extracted", "restore_test_slices_verified",
+    "restore_test_slices_unavailable",
+    "restore_test_unavailable_slice_numbers",
+    "restore_test_reason_code",
     "hostname",
     "inodes_saved", "hard_links_treated", "inodes_changed_during_backup",
     "bytes_wasted", "inodes_metadata_only", "inodes_not_saved",

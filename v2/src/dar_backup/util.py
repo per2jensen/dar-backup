@@ -1645,6 +1645,7 @@ CREATE TABLE IF NOT EXISTS backup_runs (
     backup_type                   TEXT    NOT NULL CHECK (backup_type IN ('FULL', 'DIFF', 'INCR')),
     archive_name                  TEXT,
     archive_deleted_at            TEXT,
+    reference_archive_name        TEXT,
     dar_backup_version            TEXT,
     dar_version                   TEXT,
     run_started_at                TEXT    NOT NULL,
@@ -1665,6 +1666,18 @@ CREATE TABLE IF NOT EXISTS backup_runs (
     num_slices                    INTEGER,
     par2_size_bytes               INTEGER,
     files_verified                INTEGER,
+    restore_test_files_eligible   INTEGER,
+    restore_test_files_selected   INTEGER,
+    restore_test_files_passed     INTEGER,
+    restore_test_files_failed     INTEGER,
+    restore_test_files_skipped    INTEGER,
+    restore_test_slices_total     INTEGER,
+    restore_test_slices_predicted INTEGER,
+    restore_test_slices_extracted INTEGER,
+    restore_test_slices_verified  INTEGER,
+    restore_test_slices_unavailable INTEGER,
+    restore_test_unavailable_slice_numbers TEXT,
+    restore_test_reason_code      TEXT,
     backup_dir_free_bytes         INTEGER,
     hostname                      TEXT,
     run_id                        TEXT,
@@ -1716,6 +1729,76 @@ CREATE TABLE IF NOT EXISTS restore_test_samples (
 );
 CREATE INDEX IF NOT EXISTS idx_samples_run_id
     ON restore_test_samples (run_id);
+CREATE INDEX IF NOT EXISTS idx_samples_run_archive
+    ON restore_test_samples (run_id, backup_definition, archive_name);
+
+CREATE TABLE IF NOT EXISTS verification_runs (
+    id                              INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id                          TEXT    NOT NULL,
+    backup_definition               TEXT    NOT NULL,
+    archive_name                    TEXT    NOT NULL,
+    archive_type                    TEXT    CHECK (archive_type IS NULL OR archive_type IN ('FULL', 'DIFF', 'INCR')),
+    archive_path                    TEXT,
+    started_at                      TEXT    NOT NULL,
+    finished_at                     TEXT,
+    duration_secs                   REAL,
+    status                          TEXT    NOT NULL CHECK (status IN ('SUCCESS', 'WARNING', 'FAILURE')),
+    integrity_passed                INTEGER,
+    restore_test_passed             INTEGER,
+    restore_test_files_eligible     INTEGER,
+    restore_test_files_selected     INTEGER,
+    restore_test_files_passed       INTEGER,
+    restore_test_files_failed       INTEGER,
+    restore_test_files_skipped      INTEGER,
+    restore_test_slices_total       INTEGER,
+    restore_test_slices_predicted   INTEGER,
+    restore_test_slices_extracted   INTEGER,
+    restore_test_slices_verified    INTEGER,
+    restore_test_slices_unavailable INTEGER,
+    restore_test_unavailable_slice_numbers TEXT,
+    restore_test_reason_code        TEXT,
+    error_summary                   TEXT,
+    hostname                        TEXT,
+    dar_backup_version              TEXT,
+    dar_version                     TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_verification_runs_run_id
+    ON verification_runs (run_id);
+CREATE INDEX IF NOT EXISTS idx_verification_runs_archive
+    ON verification_runs (archive_name, started_at);
+
+CREATE TABLE IF NOT EXISTS cleanup_runs (
+    id                            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id                        TEXT    NOT NULL,
+    started_at                    TEXT    NOT NULL,
+    finished_at                   TEXT,
+    duration_secs                 REAL,
+    mode                          TEXT    NOT NULL CHECK (mode IN ('AGE_DIFF', 'AGE_INCR', 'SPECIFIC')),
+    dry_run                       INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
+    backup_definition             TEXT,
+    archive_name                  TEXT,
+    archive_type                  TEXT    CHECK (archive_type IS NULL OR archive_type IN ('FULL', 'DIFF', 'INCR')),
+    threshold_days                INTEGER,
+    status                        TEXT    NOT NULL CHECK (status IN ('SUCCESS', 'PARTIAL', 'FAILURE', 'DRY_RUN', 'SKIPPED')),
+    slices_matched                INTEGER,
+    slices_deleted                INTEGER,
+    slices_failed                 INTEGER,
+    par2_files_matched            INTEGER,
+    par2_files_deleted            INTEGER,
+    par2_files_failed             INTEGER,
+    catalog_removed               INTEGER,
+    metrics_marked                INTEGER,
+    bytes_deleted                 INTEGER,
+    backup_dir_free_bytes_before  INTEGER,
+    backup_dir_free_bytes_after   INTEGER,
+    error_summary                 TEXT,
+    hostname                      TEXT,
+    dar_backup_version            TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cleanup_runs_run_id
+    ON cleanup_runs (run_id);
+CREATE INDEX IF NOT EXISTS idx_cleanup_runs_archive
+    ON cleanup_runs (archive_name, started_at);
 """
 
 
@@ -1792,6 +1875,19 @@ _METRICS_MIGRATIONS: list[tuple[str, str]] = [
     ("prereq_status",                 "TEXT"),
     ("postreq_status",                "TEXT"),
     ("archive_deleted_at",            "TEXT"),
+    ("reference_archive_name",        "TEXT"),
+    ("restore_test_files_eligible",   "INTEGER"),
+    ("restore_test_files_selected",   "INTEGER"),
+    ("restore_test_files_passed",     "INTEGER"),
+    ("restore_test_files_failed",     "INTEGER"),
+    ("restore_test_files_skipped",    "INTEGER"),
+    ("restore_test_slices_total",     "INTEGER"),
+    ("restore_test_slices_predicted", "INTEGER"),
+    ("restore_test_slices_extracted", "INTEGER"),
+    ("restore_test_slices_verified",  "INTEGER"),
+    ("restore_test_slices_unavailable", "INTEGER"),
+    ("restore_test_unavailable_slice_numbers", "TEXT"),
+    ("restore_test_reason_code",      "TEXT"),
 ]
 
 
@@ -1821,11 +1917,61 @@ def ensure_metrics_db(db_path: str) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_METRICS_DDL)
         existing = {row[1] for row in conn.execute("PRAGMA table_info(backup_runs)")}
+        added_columns: set[str] = set()
         for col_name, col_type in _METRICS_MIGRATIONS:
             if col_name not in existing:
                 conn.execute(
                     f"ALTER TABLE backup_runs ADD COLUMN {col_name} {col_type}"
                 )
+                added_columns.add(col_name)
+
+        restore_count_columns = {
+            "restore_test_files_selected",
+            "restore_test_files_passed",
+            "restore_test_files_failed",
+            "restore_test_files_skipped",
+        }
+        if added_columns & restore_count_columns:
+            conn.execute(
+                """
+                UPDATE backup_runs
+                SET restore_test_files_selected = (
+                        SELECT COUNT(*) FROM restore_test_samples s
+                        WHERE s.run_id = backup_runs.run_id
+                          AND s.backup_definition = backup_runs.backup_definition
+                          AND s.archive_name = backup_runs.archive_name
+                    ),
+                    restore_test_files_passed = (
+                        SELECT COUNT(*) FROM restore_test_samples s
+                        WHERE s.run_id = backup_runs.run_id
+                          AND s.backup_definition = backup_runs.backup_definition
+                          AND s.archive_name = backup_runs.archive_name
+                          AND s.result = 'PASS'
+                    ),
+                    restore_test_files_failed = (
+                        SELECT COUNT(*) FROM restore_test_samples s
+                        WHERE s.run_id = backup_runs.run_id
+                          AND s.backup_definition = backup_runs.backup_definition
+                          AND s.archive_name = backup_runs.archive_name
+                          AND s.result = 'FAIL'
+                    ),
+                    restore_test_files_skipped = (
+                        SELECT COUNT(*) FROM restore_test_samples s
+                        WHERE s.run_id = backup_runs.run_id
+                          AND s.backup_definition = backup_runs.backup_definition
+                          AND s.archive_name = backup_runs.archive_name
+                          AND s.result = 'SKIP'
+                    )
+                WHERE run_id IS NOT NULL
+                  AND restore_test_files_selected IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM restore_test_samples s
+                      WHERE s.run_id = backup_runs.run_id
+                        AND s.backup_definition = backup_runs.backup_definition
+                        AND s.archive_name = backup_runs.archive_name
+                  )
+                """
+            )
 
         # Structural migration: keep the status and failed_phase CHECK constraints
         # current. SQLite cannot ALTER a CHECK constraint, so recreate the table.
@@ -1867,6 +2013,9 @@ def ensure_metrics_db(db_path: str) -> None:
             # Recreate indexes dropped with the old backup_runs table. The full
             # idempotent DDL also preserves the auxiliary restore-test schema.
             conn.executescript(_METRICS_DDL)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_runs_run_id ON backup_runs (run_id)"
+        )
 
 
 def write_metrics_row(metrics: dict, config_settings) -> None:
@@ -1882,17 +2031,42 @@ def write_metrics_row(metrics: dict, config_settings) -> None:
         db_path = os.path.expanduser(os.path.expandvars(db_path))
         ensure_metrics_db(db_path)
         with closing(sqlite3.connect(db_path)) as conn:
+            insert_data = dict(metrics)
+            for optional_key in (
+                "reference_archive_name",
+                "restore_test_files_eligible",
+                "restore_test_files_selected",
+                "restore_test_files_passed",
+                "restore_test_files_failed",
+                "restore_test_files_skipped",
+                "restore_test_slices_total",
+                "restore_test_slices_predicted",
+                "restore_test_slices_extracted",
+                "restore_test_slices_verified",
+                "restore_test_slices_unavailable",
+                "restore_test_unavailable_slice_numbers",
+                "restore_test_reason_code",
+            ):
+                insert_data.setdefault(optional_key, None)
             conn.execute(
                 """
                 INSERT INTO backup_runs (
-                    backup_definition, backup_type, archive_name,
+                    backup_definition, backup_type, archive_name, reference_archive_name,
                     dar_backup_version, dar_version,
                     run_started_at, run_finished_at, duration_secs,
                     dar_duration_secs, verify_duration_secs, par2_duration_secs,
                     status, dar_exit_code, failed_phase, error_summary,
                     catalog_updated, verify_passed, restore_test_passed, par2_passed,
                     archive_size_bytes, num_slices, par2_size_bytes,
-                    files_verified, backup_dir_free_bytes,
+                    files_verified,
+                    restore_test_files_eligible, restore_test_files_selected,
+                    restore_test_files_passed, restore_test_files_failed,
+                    restore_test_files_skipped,
+                    restore_test_slices_total, restore_test_slices_predicted,
+                    restore_test_slices_extracted, restore_test_slices_verified,
+                    restore_test_slices_unavailable,
+                    restore_test_unavailable_slice_numbers, restore_test_reason_code,
+                    backup_dir_free_bytes,
                     hostname,
                     inodes_saved, hard_links_treated, inodes_changed_during_backup,
                     bytes_wasted, inodes_metadata_only, inodes_not_saved,
@@ -1900,14 +2074,22 @@ def write_metrics_row(metrics: dict, config_settings) -> None:
                     inodes_total, ea_saved, fsa_saved,
                     run_id, prereq_status, postreq_status
                 ) VALUES (
-                    :backup_definition, :backup_type, :archive_name,
+                    :backup_definition, :backup_type, :archive_name, :reference_archive_name,
                     :dar_backup_version, :dar_version,
                     :run_started_at, :run_finished_at, :duration_secs,
                     :dar_duration_secs, :verify_duration_secs, :par2_duration_secs,
                     :status, :dar_exit_code, :failed_phase, :error_summary,
                     :catalog_updated, :verify_passed, :restore_test_passed, :par2_passed,
                     :archive_size_bytes, :num_slices, :par2_size_bytes,
-                    :files_verified, :backup_dir_free_bytes,
+                    :files_verified,
+                    :restore_test_files_eligible, :restore_test_files_selected,
+                    :restore_test_files_passed, :restore_test_files_failed,
+                    :restore_test_files_skipped,
+                    :restore_test_slices_total, :restore_test_slices_predicted,
+                    :restore_test_slices_extracted, :restore_test_slices_verified,
+                    :restore_test_slices_unavailable,
+                    :restore_test_unavailable_slice_numbers, :restore_test_reason_code,
+                    :backup_dir_free_bytes,
                     :hostname,
                     :inodes_saved, :hard_links_treated, :inodes_changed_during_backup,
                     :bytes_wasted, :inodes_metadata_only, :inodes_not_saved,
@@ -1916,7 +2098,7 @@ def write_metrics_row(metrics: dict, config_settings) -> None:
                     :run_id, :prereq_status, :postreq_status
                 )
                 """,
-                metrics,
+                insert_data,
             )
             conn.commit()
     except Exception as exc:  # noqa: BLE001 — logs with context and continues (metrics write is best-effort)
@@ -2037,6 +2219,129 @@ def write_restore_test_samples(
             conn.commit()
     except Exception as exc:  # noqa: BLE001 — logs with context and continues (metrics write is best-effort)
         get_logger().warning("Failed to write restore_test_samples: %s", exc)
+
+
+def write_verification_run(metrics: dict, config_settings) -> None:
+    """Write one standalone archive-verification audit row.
+
+    Args:
+        metrics: Verification result fields keyed by ``verification_runs``
+            column name.
+        config_settings: Configuration containing ``metrics_db_path``.
+
+    Returns:
+        None.
+    """
+    db_path = getattr(config_settings, "metrics_db_path", None)
+    if not db_path:
+        return
+    try:
+        expanded_path = os.path.expanduser(os.path.expandvars(db_path))
+        ensure_metrics_db(expanded_path)
+        insert_data = dict(metrics)
+        columns = (
+            "run_id",
+            "backup_definition",
+            "archive_name",
+            "archive_type",
+            "archive_path",
+            "started_at",
+            "finished_at",
+            "duration_secs",
+            "status",
+            "integrity_passed",
+            "restore_test_passed",
+            "restore_test_files_eligible",
+            "restore_test_files_selected",
+            "restore_test_files_passed",
+            "restore_test_files_failed",
+            "restore_test_files_skipped",
+            "restore_test_slices_total",
+            "restore_test_slices_predicted",
+            "restore_test_slices_extracted",
+            "restore_test_slices_verified",
+            "restore_test_slices_unavailable",
+            "restore_test_unavailable_slice_numbers",
+            "restore_test_reason_code",
+            "error_summary",
+            "hostname",
+            "dar_backup_version",
+            "dar_version",
+        )
+        for column in columns:
+            insert_data.setdefault(column, None)
+        placeholders = ", ".join(f":{column}" for column in columns)
+        with closing(sqlite3.connect(expanded_path)) as conn:
+            conn.execute(
+                f"""
+                INSERT INTO verification_runs ({", ".join(columns)})
+                VALUES ({placeholders})
+                """,  # noqa: S608 -- column names are a hardcoded tuple
+                insert_data,
+            )
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 — metrics must never abort verification
+        get_logger().warning("Failed to write verification run metrics: %s", exc)
+
+
+def write_cleanup_run(metrics: dict, config_settings) -> None:
+    """Write one archive-level cleanup audit row.
+
+    Args:
+        metrics: Cleanup result fields keyed by ``cleanup_runs`` column name.
+        config_settings: Configuration containing ``metrics_db_path``.
+
+    Returns:
+        None.
+    """
+    db_path = getattr(config_settings, "metrics_db_path", None)
+    if not db_path:
+        return
+    try:
+        expanded_path = os.path.expanduser(os.path.expandvars(db_path))
+        ensure_metrics_db(expanded_path)
+        insert_data = dict(metrics)
+        columns = (
+            "run_id",
+            "started_at",
+            "finished_at",
+            "duration_secs",
+            "mode",
+            "dry_run",
+            "backup_definition",
+            "archive_name",
+            "archive_type",
+            "threshold_days",
+            "status",
+            "slices_matched",
+            "slices_deleted",
+            "slices_failed",
+            "par2_files_matched",
+            "par2_files_deleted",
+            "par2_files_failed",
+            "catalog_removed",
+            "metrics_marked",
+            "bytes_deleted",
+            "backup_dir_free_bytes_before",
+            "backup_dir_free_bytes_after",
+            "error_summary",
+            "hostname",
+            "dar_backup_version",
+        )
+        for column in columns:
+            insert_data.setdefault(column, None)
+        placeholders = ", ".join(f":{column}" for column in columns)
+        with closing(sqlite3.connect(expanded_path)) as conn:
+            conn.execute(
+                f"""
+                INSERT INTO cleanup_runs ({", ".join(columns)})
+                VALUES ({placeholders})
+                """,  # noqa: S608 -- column names are a hardcoded tuple
+                insert_data,
+            )
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 — metrics must never abort cleanup
+        get_logger().warning("Failed to write cleanup run metrics: %s", exc)
 
 
 def update_postreq_status(run_id: str, status: str, config_settings) -> None:

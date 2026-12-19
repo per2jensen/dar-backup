@@ -631,6 +631,45 @@ class TestRestoreDashboardSql:
             rows = conn.execute(sql).fetchall()
         assert rows == []
 
+    def test_restore_runs_sql_selects_accurate_metrics_when_columns_exist(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """New restore metrics columns are exposed when the schema provides them."""
+        db_path = _create_metrics_fixture(tmp_path)
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute(
+                """
+                UPDATE backup_runs
+                SET restore_test_files_selected = 3,
+                    restore_test_files_passed = 2,
+                    restore_test_files_failed = 1,
+                    restore_test_files_skipped = 0,
+                    restore_test_slices_total = 4,
+                    restore_test_slices_verified = 3,
+                    restore_test_slices_unavailable = 1,
+                    restore_test_unavailable_slice_numbers = '[4]',
+                    restore_test_reason_code = 'PARTIAL_COVERAGE'
+                WHERE id = 2
+                """
+            )
+            conn.commit()
+        sql = _run_common_js(
+            f"const state = {json.dumps(_state())};"
+            "console.log(JSON.stringify(buildRestoreRunsSql(state, 2, true, true)));"
+        )
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = dict(conn.execute(sql).fetchone())
+
+        assert row["restore_test_files_selected"] == 3
+        assert row["restore_test_files_passed"] == 2
+        assert row["restore_test_files_failed"] == 1
+        assert row["restore_test_slices_total"] == 4
+        assert row["restore_test_slices_unavailable"] == 1
+        assert row["restore_test_unavailable_slice_numbers"] == "[4]"
+        assert row["restore_test_reason_code"] == "PARTIAL_COVERAGE"
+
     def test_sql_builders_reject_invalid_numeric_limits(self) -> None:
         """Invalid limits fail fast instead of reaching generated SQL."""
         result = _run_common_js(
@@ -723,6 +762,40 @@ console.log(JSON.stringify({
         assert 'class="result-pill NOT_RUN">NOT RUN</span>' in result["notRun"]
         assert "FAILURE" not in result["notRun"]
 
+    def test_restore_block_renders_accurate_counts_and_coverage(self) -> None:
+        """The restore block shows selected/pass/fail and slice coverage."""
+        result = _run_restore_page_js(
+            """
+const run = {
+  id: 42,
+  backup_definition: 'media',
+  backup_type: 'DIFF',
+  archive_name: 'media_DIFF_2026-12-19',
+  run_started_at: '2026-12-19T10:20:00+00:00',
+  status: 'WARNING',
+  restore_test_passed: 1,
+  files_verified: 3,
+  restore_test_files_selected: 3,
+  restore_test_files_passed: 2,
+  restore_test_files_failed: 1,
+  restore_test_files_skipped: 0,
+  restore_test_slices_total: 16,
+  restore_test_slices_verified: 11,
+  restore_test_slices_unavailable: 5,
+  restore_test_unavailable_slice_numbers: '[8,9,10,11,12]',
+  restore_test_reason_code: 'PARTIAL_COVERAGE',
+  samples_total: 3,
+  samples_pass: 2,
+  samples_fail: 1,
+  samples_skip: 0,
+};
+console.log(JSON.stringify(buildBackupRestoreBlock(run, [], true)));
+"""
+        )
+        assert "3 selected · 2 PASS · 1 FAIL · 0 SKIP" in result
+        assert "11/16 slices verified" in result
+        assert "unavailable: 8, 9, 10, 11, 12" in result
+
     def test_focused_overview_renders_full_escaped_failure_details(self) -> None:
         """Focused overview shows untruncated escaped diagnostics and navigation."""
         result = _run_overview_page_js(
@@ -732,6 +805,7 @@ const run = {
   backup_definition: 'def-a',
   backup_type: 'DIFF',
   archive_name: 'def-a_DIFF_2026-12-01',
+  reference_archive_name: 'def-a_FULL_2026-11-01',
   run_started_at: '2026-12-01T20:07:00+00:00',
   status: 'FAILURE',
   failed_phase: 'VERIFY',
@@ -752,6 +826,7 @@ console.log(JSON.stringify({
         section = result["section"]
         assert "Failed phase: VERIFY" in detail
         assert "DAR exit code: 1" in detail
+        assert "Reference archive: def-a_FULL_2026-11-01" in detail
         assert "&lt;script&gt;alert(&quot;full detail&quot;)&lt;/script&gt;" in detail
         assert "<script>" not in detail
         assert "full restore coverage diagnostic" in detail

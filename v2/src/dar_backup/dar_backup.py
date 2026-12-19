@@ -28,6 +28,7 @@ import signal
 import sqlite3
 import subprocess
 import configparser
+import json
 import uuid
 import xml.etree.ElementTree as ET
 import tempfile
@@ -62,6 +63,7 @@ from dar_backup.util import write_metrics_row, update_postreq_status
 from dar_backup.util import parse_dar_stats
 from dar_backup.util import compare_metadata
 from dar_backup.util import write_restore_test_samples
+from dar_backup.util import write_verification_run
 from dar_backup.util import validate_directory
 from dar_backup.util import archive_exists
 from dar_backup.util import inspect_archive_slices
@@ -136,6 +138,7 @@ class VerifyResult:
         warning_message: Operator-facing warning when archive integrity passed
             but restore testing was not applicable or had partial slice
             coverage.
+        restore_metrics: Structured restore-test coverage and file counts.
     """
 
     passed: bool                         # overall result; False if restore-compare failed
@@ -149,6 +152,7 @@ class VerifyResult:
     verified_slice_numbers: tuple[int, ...] = ()
     file_evidence: tuple["RestoreTestFileEvidence", ...] = ()
     warning_message: Optional[str] = None
+    restore_metrics: Optional["RestoreTestMetrics"] = None
 
     def __bool__(self) -> bool:
         """Return the overall verification result.
@@ -195,6 +199,55 @@ class RestoreTestSamplingPlan:
     eligible_files: int
     percentage_target: int
     capped_target: int
+
+
+@dataclass(frozen=True)
+class RestoreTestSamplingSelection:
+    """Describe legacy fixed-count restore-test sampling.
+
+    Args:
+        files: Selected archive paths.
+        eligible_files: Number of files remaining after size and exclusion
+            filters.
+    """
+
+    files: tuple[str, ...]
+    eligible_files: int
+
+
+@dataclass(frozen=True)
+class RestoreTestMetrics:
+    """Summarize restore-test coverage and per-file outcomes for metrics.
+
+    Args:
+        eligible_files: Files passing restore-test filters, when evaluated.
+        selected_files: Files selected for restore testing.
+        passed_files: Files whose content and metadata comparison passed.
+        failed_files: Files whose restore comparison failed.
+        skipped_files: Files recorded as skipped.
+        slices_total: Data-bearing slices, when slice coverage was evaluated.
+        slices_predicted: Slices predicted to be covered by selected files.
+        slices_extracted: Slices whose selected files appeared in the restore
+            target.
+        slices_verified: Slices whose selected files passed comparison.
+        slices_unavailable: Data slices no eligible file could cover.
+        unavailable_slice_numbers: Exact unavailable data-slice numbers.
+        reason_code: Stable machine-readable summary of the restore-test
+            outcome.
+    """
+
+    eligible_files: Optional[int] = None
+    selected_files: int = 0
+    passed_files: int = 0
+    failed_files: int = 0
+    skipped_files: int = 0
+    slices_total: Optional[int] = None
+    slices_predicted: Optional[int] = None
+    slices_extracted: Optional[int] = None
+    slices_verified: Optional[int] = None
+    slices_unavailable: Optional[int] = None
+    unavailable_slice_numbers: tuple[int, ...] = ()
+    reason_code: str = "NOT_ATTEMPTED"
 
 
 @dataclass(frozen=True)
@@ -590,13 +643,23 @@ def _size_in_verification_range(size_text: str, config_settings: ConfigSettings)
     return min_size <= file_size <= max_size
 
 
-def select_restoretest_samples(
+def _select_restoretest_samples_with_stats(
     backed_up_files: Iterable[Tuple[str, Optional[str]]],
     config_settings: ConfigSettings,
     sample_size: int
-) -> List[str]:
+) -> RestoreTestSamplingSelection:
+    """Reservoir-sample legacy restore-test files and retain eligibility count.
+
+    Args:
+        backed_up_files: Archive file paths paired with DAR-formatted sizes.
+        config_settings: Restore-test size and exclusion settings.
+        sample_size: Maximum number of files to select.
+
+    Returns:
+        Selected paths and the count of files passing all filters.
+    """
     if sample_size <= 0:
-        return []
+        return RestoreTestSamplingSelection(files=(), eligible_files=0)
     reservoir: List[str] = []
     candidates_seen = 0
     size_filtered_total = 0
@@ -628,7 +691,34 @@ def select_restoretest_samples(
         logger.debug(f"Restore test candidates available: {candidates_seen}, selecting all")
     else:
         logger.debug(f"Restore test candidates available: {candidates_seen}, sampled: {sample_size}")
-    return reservoir
+    return RestoreTestSamplingSelection(
+        files=tuple(reservoir),
+        eligible_files=candidates_seen,
+    )
+
+
+def select_restoretest_samples(
+    backed_up_files: Iterable[Tuple[str, Optional[str]]],
+    config_settings: ConfigSettings,
+    sample_size: int
+) -> List[str]:
+    """Select legacy fixed-count restore-test samples.
+
+    Args:
+        backed_up_files: Archive file paths paired with DAR-formatted sizes.
+        config_settings: Restore-test size and exclusion settings.
+        sample_size: Maximum number of files to select.
+
+    Returns:
+        Random restore-test paths within the configured filters.
+    """
+    return list(
+        _select_restoretest_samples_with_stats(
+            backed_up_files,
+            config_settings,
+            sample_size,
+        ).files
+    )
 
 
 def _eligible_restoretest_files(
@@ -960,11 +1050,17 @@ def verify(
         raise BackupError(str(process))
 
     if args.do_not_compare:
-        return VerifyResult(passed=True, restore_test_passed=None, files_verified=0)
+        return VerifyResult(
+            passed=True,
+            restore_test_passed=None,
+            files_verified=0,
+            restore_metrics=RestoreTestMetrics(reason_code="NOT_REQUESTED"),
+        )
 
     restoretest_percent = getattr(config_settings, "restoretest_percent", None)
     cover_slices = bool(getattr(config_settings, "restoretest_cover_slices", False))
     advanced_restoretest = restoretest_percent is not None or cover_slices
+    eligible_count: Optional[int] = None
     slice_map: dict[str, frozenset[int]] = {}
     coverage: Optional[RestoreTestSliceCoverage] = None
     coverage_required_slices: frozenset[int] = frozenset()
@@ -986,6 +1082,9 @@ def verify(
                 restore_test_passed=None,
                 files_verified=0,
                 warning_message=message,
+                restore_metrics=RestoreTestMetrics(
+                    reason_code="SLICE_INSPECTION_ERROR"
+                ),
             )
         if not slice_inventory.is_contiguous_from_one:
             message = (
@@ -1002,6 +1101,9 @@ def verify(
                 restore_test_passed=None,
                 files_verified=0,
                 warning_message=message,
+                restore_metrics=RestoreTestMetrics(
+                    reason_code="SLICE_SEQUENCE_ERROR"
+                ),
             )
 
     if advanced_restoretest:
@@ -1112,6 +1214,18 @@ def verify(
                         passed=True,
                         restore_test_passed=None,
                         files_verified=0,
+                        restore_metrics=RestoreTestMetrics(
+                            eligible_files=0,
+                            slices_total=len(coverage_required_slices),
+                            slices_predicted=0,
+                            slices_extracted=0,
+                            slices_verified=0,
+                            slices_unavailable=len(coverage_required_slices),
+                            unavailable_slice_numbers=tuple(
+                                sorted(coverage_required_slices)
+                            ),
+                            reason_code="NO_ELIGIBLE_FILES",
+                        ),
                     )
                 files = catalog_index.sample_eligible_files(sample_size)
 
@@ -1180,6 +1294,9 @@ def verify(
                 restore_test_passed=None,
                 files_verified=0,
                 warning_message=message,
+                restore_metrics=RestoreTestMetrics(
+                    reason_code="CATALOGUE_ERROR"
+                ),
             )
     else:
         # Preserve the established listing and sampling path exactly when none
@@ -1200,21 +1317,50 @@ def verify(
                 exc,
             )
             size_lookup = {}
-        files = select_restoretest_samples(
+        legacy_selection = _select_restoretest_samples_with_stats(
             backed_up_files,
             config_settings,
             config_settings.no_files_verification,
         )
+        eligible_count = legacy_selection.eligible_files
+        files = list(legacy_selection.files)
 
     if len(files) == 0:
         logger.info(
             "No files eligible for verification after size and restore-test filters, skipping"
         )
+        if cover_slices and coverage is not None:
+            restore_metrics = RestoreTestMetrics(
+                eligible_files=eligible_count,
+                slices_total=len(coverage.data_slices),
+                slices_predicted=0,
+                slices_extracted=0,
+                slices_verified=0,
+                slices_unavailable=len(coverage.unavailable_slices),
+                unavailable_slice_numbers=tuple(
+                    sorted(coverage.unavailable_slices)
+                ),
+                reason_code=(
+                    "NO_ELIGIBLE_FILES"
+                    if eligible_count == 0
+                    else "NO_SELECTED_FILES"
+                ),
+            )
+        else:
+            restore_metrics = RestoreTestMetrics(
+                eligible_files=eligible_count,
+                reason_code=(
+                    "NO_ELIGIBLE_FILES"
+                    if eligible_count == 0
+                    else "NO_SELECTED_FILES"
+                ),
+            )
         return VerifyResult(
             passed=True,
             restore_test_passed=None,
             files_verified=0,
             warning_message=coverage_warning_message,
+            restore_metrics=restore_metrics,
         )
 
     # find Root path in backup definition
@@ -1452,6 +1598,47 @@ def verify(
                 ", ".join(str(number) for number in sorted(missing_verified_slices)),
             )
 
+    failed_file_count = sum(
+        1 for sample in samples if sample.get("result") == "FAIL"
+    )
+    skipped_file_count = sum(
+        1 for sample in samples if sample.get("result") == "SKIP"
+    )
+    if cover_slices and coverage is not None:
+        restore_metrics = RestoreTestMetrics(
+            eligible_files=eligible_count,
+            selected_files=len(random_files),
+            passed_files=len(verified_files),
+            failed_files=failed_file_count,
+            skipped_files=skipped_file_count,
+            slices_total=len(coverage.data_slices),
+            slices_predicted=len(predicted_slices),
+            slices_extracted=len(extracted_slices),
+            slices_verified=len(verified_slices),
+            slices_unavailable=len(coverage.unavailable_slices),
+            unavailable_slice_numbers=tuple(
+                sorted(coverage.unavailable_slices)
+            ),
+            reason_code=(
+                "FAILURE"
+                if not result
+                else (
+                    "PARTIAL_COVERAGE"
+                    if coverage.unavailable_slices
+                    else "COMPLETED"
+                )
+            ),
+        )
+    else:
+        restore_metrics = RestoreTestMetrics(
+            eligible_files=eligible_count,
+            selected_files=len(random_files),
+            passed_files=len(verified_files),
+            failed_files=failed_file_count,
+            skipped_files=skipped_file_count,
+            reason_code="COMPLETED" if result else "FAILURE",
+        )
+
     return VerifyResult(
         passed=result,
         restore_test_passed=result,
@@ -1464,6 +1651,7 @@ def verify(
         verified_slice_numbers=tuple(sorted(verified_slices)),
         file_evidence=tuple(file_evidence),
         warning_message=coverage_warning_message,
+        restore_metrics=restore_metrics,
     )
 
 
@@ -1620,16 +1808,168 @@ def _run_verify_archive(
     if not backup_definition_path:
         raise ValueError("backup_definition_path must not be empty")
 
-    verify_result = verify(
-        args,
-        archive_base,
-        backup_definition_path,
-        config_settings,
-    )
+    started_at = datetime.now(UTC)
+    verification_run_id = str(uuid.uuid4())
+    parsed_archive = ArchiveName.parse(os.path.basename(archive_base))
+
+    def write_audit(
+        *,
+        finished_at: datetime,
+        status: str,
+        integrity_passed: Optional[int],
+        restore_test_passed: Optional[int],
+        restore_metrics: Optional[RestoreTestMetrics],
+        error_summary: Optional[str],
+    ) -> None:
+        """Persist the standalone verification audit row.
+
+        Args:
+            finished_at: Verification completion timestamp.
+            status: SUCCESS, WARNING, or FAILURE.
+            integrity_passed: Archive integrity result, or None when unknown.
+            restore_test_passed: Restore comparison result, or None.
+            restore_metrics: Structured restore-test metrics.
+            error_summary: Operator-facing warning or failure summary.
+
+        Returns:
+            None.
+        """
+        metrics_payload: dict[str, Any] = {
+            "run_id": verification_run_id,
+            "backup_definition": (
+                parsed_archive.definition
+                if parsed_archive is not None
+                else os.path.basename(backup_definition_path)
+            ),
+            "archive_name": os.path.basename(archive_base),
+            "archive_type": (
+                parsed_archive.archive_type
+                if parsed_archive is not None
+                else None
+            ),
+            "archive_path": archive_base,
+            "started_at": started_at.isoformat(),
+            "finished_at": finished_at.isoformat(),
+            "duration_secs": (finished_at - started_at).total_seconds(),
+            "status": status,
+            "integrity_passed": integrity_passed,
+            "restore_test_passed": restore_test_passed,
+            "restore_test_files_eligible": (
+                restore_metrics.eligible_files
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_files_selected": (
+                restore_metrics.selected_files
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_files_passed": (
+                restore_metrics.passed_files
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_files_failed": (
+                restore_metrics.failed_files
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_files_skipped": (
+                restore_metrics.skipped_files
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_slices_total": (
+                restore_metrics.slices_total
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_slices_predicted": (
+                restore_metrics.slices_predicted
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_slices_extracted": (
+                restore_metrics.slices_extracted
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_slices_verified": (
+                restore_metrics.slices_verified
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_slices_unavailable": (
+                restore_metrics.slices_unavailable
+                if restore_metrics is not None
+                else None
+            ),
+            "restore_test_unavailable_slice_numbers": (
+                json.dumps(
+                    list(restore_metrics.unavailable_slice_numbers),
+                    separators=(",", ":"),
+                )
+                if restore_metrics is not None
+                and restore_metrics.slices_total is not None
+                else None
+            ),
+            "restore_test_reason_code": (
+                restore_metrics.reason_code
+                if restore_metrics is not None
+                else None
+            ),
+            "error_summary": error_summary,
+            "hostname": platform.node() or None,
+            "dar_backup_version": about.__version__,
+            "dar_version": getattr(args, "dar_version", None),
+        }
+        write_verification_run(metrics_payload, config_settings)
+
+    try:
+        verify_result = verify(
+            args,
+            archive_base,
+            backup_definition_path,
+            config_settings,
+            run_id=verification_run_id,
+        )
+    except (BackupError, OSError, RuntimeError, ValueError) as exc:
+        write_audit(
+            finished_at=datetime.now(UTC),
+            status="FAILURE",
+            integrity_passed=0,
+            restore_test_passed=None,
+            restore_metrics=None,
+            error_summary=str(exc)[:500],
+        )
+        raise
+
     if not verify_result:
         message = f"Archive verification failed for '{archive_base}'."
         logger.error(message)
+        write_audit(
+            finished_at=datetime.now(UTC),
+            status="FAILURE",
+            integrity_passed=1,
+            restore_test_passed=0,
+            restore_metrics=verify_result.restore_metrics,
+            error_summary=message,
+        )
         return [(message, 1)]
+
+    status = "WARNING" if verify_result.warning_message is not None else "SUCCESS"
+    write_audit(
+        finished_at=datetime.now(UTC),
+        status=status,
+        integrity_passed=1,
+        restore_test_passed=(
+            1 if verify_result.restore_test_passed is True
+            else 0 if verify_result.restore_test_passed is False
+            else None
+        ),
+        restore_metrics=verify_result.restore_metrics,
+        error_summary=verify_result.warning_message,
+    )
 
     logger.info(
         "Archive verification result: restore_test_passed=%s files_verified=%d",
@@ -2234,6 +2574,7 @@ def _record_prereq_failure(
             "backup_definition":             definition,
             "backup_type":                   backup_type,
             "archive_name":                  "no archive produced",
+            "reference_archive_name":        None,
             "dar_backup_version":            about.__version__,
             "dar_version":                   getattr(args, "dar_version", None),
             "run_started_at":                now.isoformat(),
@@ -2255,6 +2596,18 @@ def _record_prereq_failure(
             "num_slices":                    None,
             "par2_size_bytes":               None,
             "files_verified":                None,
+            "restore_test_files_eligible":   None,
+            "restore_test_files_selected":   None,
+            "restore_test_files_passed":     None,
+            "restore_test_files_failed":     None,
+            "restore_test_files_skipped":    None,
+            "restore_test_slices_total":     None,
+            "restore_test_slices_predicted": None,
+            "restore_test_slices_extracted": None,
+            "restore_test_slices_verified":  None,
+            "restore_test_slices_unavailable": None,
+            "restore_test_unavailable_slice_numbers": None,
+            "restore_test_reason_code":      None,
             "hostname":                      platform.node() or None,
             "inodes_saved":                  None,
             "hard_links_treated":            None,
@@ -2368,6 +2721,7 @@ def perform_backup(
             "backup_definition":             backup_definition,
             "backup_type":                   backup_type,
             "archive_name":                  None,
+            "reference_archive_name":        None,
             "dar_backup_version":            about.__version__,
             "dar_version":                   getattr(args, "dar_version", None),
             "run_started_at":                def_start.isoformat(),
@@ -2389,6 +2743,18 @@ def perform_backup(
             "num_slices":                    None,
             "par2_size_bytes":               None,
             "files_verified":                None,
+            "restore_test_files_eligible":   None,
+            "restore_test_files_selected":   None,
+            "restore_test_files_passed":     None,
+            "restore_test_files_failed":     None,
+            "restore_test_files_skipped":    None,
+            "restore_test_slices_total":     None,
+            "restore_test_slices_predicted": None,
+            "restore_test_slices_extracted": None,
+            "restore_test_slices_verified":  None,
+            "restore_test_slices_unavailable": None,
+            "restore_test_unavailable_slice_numbers": None,
+            "restore_test_reason_code":      None,
             "hostname":                      platform.node() or None,
             "inodes_saved":                  None,
             "hard_links_treated":            None,
@@ -2430,6 +2796,7 @@ def perform_backup(
 
                 if args.alternate_reference_archive:
                     latest_base_backup = os.path.join(config_settings.backup_dir, args.alternate_reference_archive)
+                    metrics["reference_archive_name"] = os.path.basename(latest_base_backup)
                     logger.info(f"Using alternate reference archive: {latest_base_backup}")
                     if not archive_exists(latest_base_backup):
                         msg = f"Alternate reference archive: \"{latest_base_backup}.1.dar\" does not exist, skipping..."
@@ -2453,6 +2820,7 @@ def perform_backup(
                         results.append((msg, 1))
                         continue
                     latest_base_backup = os.path.join(config_settings.backup_dir, base_backups[-1].rsplit('.', 2)[0])
+                    metrics["reference_archive_name"] = os.path.basename(latest_base_backup)
 
             # Generate the backup command
             command = create_backup_command(backup_type, backup_file, args.darrc, backup_definition_path, latest_base_backup)
@@ -2520,6 +2888,27 @@ def perform_backup(
                 else None
             )
             metrics["files_verified"] = verify_result.files_verified if verify_result.files_verified > 0 else None
+            restore_metrics = verify_result.restore_metrics
+            if restore_metrics is not None:
+                metrics["restore_test_files_eligible"] = restore_metrics.eligible_files
+                metrics["restore_test_files_selected"] = restore_metrics.selected_files
+                metrics["restore_test_files_passed"] = restore_metrics.passed_files
+                metrics["restore_test_files_failed"] = restore_metrics.failed_files
+                metrics["restore_test_files_skipped"] = restore_metrics.skipped_files
+                metrics["restore_test_slices_total"] = restore_metrics.slices_total
+                metrics["restore_test_slices_predicted"] = restore_metrics.slices_predicted
+                metrics["restore_test_slices_extracted"] = restore_metrics.slices_extracted
+                metrics["restore_test_slices_verified"] = restore_metrics.slices_verified
+                metrics["restore_test_slices_unavailable"] = restore_metrics.slices_unavailable
+                metrics["restore_test_unavailable_slice_numbers"] = (
+                    json.dumps(
+                        list(restore_metrics.unavailable_slice_numbers),
+                        separators=(",", ":"),
+                    )
+                    if restore_metrics.slices_total is not None
+                    else None
+                )
+                metrics["restore_test_reason_code"] = restore_metrics.reason_code
             if verify_result:
                 if verify_result.warning_message is not None:
                     results.append((verify_result.warning_message, 2))

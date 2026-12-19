@@ -511,6 +511,9 @@ function buildRunRow(r) {
 function buildFocusedBackupDetail(run) {
   const failedPhase = run.failed_phase ? escapeHtml(run.failed_phase) : '—';
   const darExitCode = run.dar_exit_code != null ? escapeHtml(run.dar_exit_code) : '—';
+  const referenceArchive = run.reference_archive_name
+    ? escapeHtml(run.reference_archive_name)
+    : '—';
   const hasSummary = Boolean(run.error_summary);
   const summary = hasSummary
     ? escapeHtml(run.error_summary)
@@ -520,7 +523,7 @@ function buildFocusedBackupDetail(run) {
       <span class="focus-detail-title">Backup details</span>
       ${statusPill(run.status)}
     </div>
-    <div class="focus-detail-meta">Failed phase: ${failedPhase} · DAR exit code: ${darExitCode}</div>
+    <div class="focus-detail-meta">Failed phase: ${failedPhase} · DAR exit code: ${darExitCode} · Reference archive: ${referenceArchive}</div>
     <div class="focus-detail-message${hasSummary ? '' : ' muted'}">${summary}</div>`;
 }
 

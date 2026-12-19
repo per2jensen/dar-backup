@@ -113,7 +113,7 @@ Runs `dar -t` archive integrity verification and the configured restore tests ag
 
 The backup definition is inferred from the standard archive filename `<definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>` and matched to one file in `BACKUP.D_DIR`. `-d` is therefore unnecessary and is rejected when it conflicts with the inferred name. Normal preflight checks and the per-config instance lock are applied, and `TEST_RESTORE_DIR` is cleaned unless `--do-not-compare` is also supplied.
 
-The command returns `0` when archive integrity and the executed restore comparisons pass, `2` when they pass with a partial-coverage warning, and `1` when argument resolution, archive integrity, extraction, or comparison fails. It does not write a `backup_runs` row or `restore_test_samples` rows.
+The command returns `0` when archive integrity and the executed restore comparisons pass, `2` when they pass with a partial-coverage warning, and `1` when argument resolution, archive integrity, extraction, or comparison fails. It never writes a `backup_runs` row; when metrics are enabled it records a `verification_runs` row and links its `restore_test_samples` rows through the same `run_id`.
 
 #### `--list-definitions`
 

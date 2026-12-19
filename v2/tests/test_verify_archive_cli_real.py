@@ -124,14 +124,14 @@ def _restored_basenames(env: EnvData) -> set[str]:
     return restored
 
 
-def _metric_counts(metrics_db: Path) -> tuple[int, int]:
-    """Return backup-run and restore-sample row counts.
+def _metric_counts(metrics_db: Path) -> tuple[int, int, int]:
+    """Return backup, restore-sample, and standalone-verification row counts.
 
     Args:
         metrics_db: SQLite metrics database path.
 
     Returns:
-        Pair containing backup_runs and restore_test_samples row counts.
+        Counts for backup_runs, restore_test_samples, and verification_runs.
     """
     with sqlite3.connect(metrics_db) as connection:
         backup_runs = connection.execute(
@@ -140,14 +140,17 @@ def _metric_counts(metrics_db: Path) -> tuple[int, int]:
         restore_samples = connection.execute(
             "SELECT COUNT(*) FROM restore_test_samples"
         ).fetchone()[0]
-    return int(backup_runs), int(restore_samples)
+        verification_runs = connection.execute(
+            "SELECT COUNT(*) FROM verification_runs"
+        ).fetchone()[0]
+    return int(backup_runs), int(restore_samples), int(verification_runs)
 
 
-def test_verify_archive_cli_infers_definition_and_verifies_without_metrics(
+def test_verify_archive_cli_records_verification_audit_without_backup_row(
     setup_environment: None,
     env: EnvData,
 ) -> None:
-    """Verify an existing archive by basename without -d or metrics writes."""
+    """Verify by basename and record audit/sample rows without backup_runs."""
     metrics_db = Path(env.test_dir) / "metrics.db"
     ensure_metrics_db(str(metrics_db))
     _update_config(
@@ -192,7 +195,22 @@ def test_verify_archive_cli_infers_definition_and_verifies_without_metrics(
     assert "Success: archive verification completed" in verify_output
     assert not marker.exists()
     assert metrics_before_verify[0] == 0
-    assert _metric_counts(metrics_db) == metrics_before_verify
+    metrics_after_verify = _metric_counts(metrics_db)
+    assert metrics_after_verify[0] == metrics_before_verify[0]
+    assert metrics_after_verify[1] > metrics_before_verify[1]
+    assert metrics_after_verify[2] == 1
+    with sqlite3.connect(metrics_db) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT * FROM verification_runs"
+        ).fetchone()
+    assert row["status"] == "SUCCESS"
+    assert row["archive_type"] == "FULL"
+    assert row["integrity_passed"] == 1
+    assert row["restore_test_passed"] == 1
+    assert row["restore_test_files_selected"] == row["restore_test_files_passed"]
+    assert row["restore_test_files_failed"] == 0
+    assert row["restore_test_reason_code"] == "COMPLETED"
 
 
 def test_verify_archive_cli_runs_partial_diff_restore_test_with_warning(
@@ -200,10 +218,12 @@ def test_verify_archive_cli_runs_partial_diff_restore_test_with_warning(
     env: EnvData,
 ) -> None:
     """Run eligible DIFF restore tests and return warning code 2."""
+    metrics_db = Path(env.test_dir) / "metrics.db"
     _set_definition_slice_size(env, "2K")
     _update_config(
         env,
         misc={
+            "METRICS_DB_PATH": str(metrics_db),
             "NO_FILES_VERIFICATION": "1",
             "RESTORETEST_PERCENT": "100",
             "RESTORETEST_MAX_FILES": "100",
@@ -258,6 +278,18 @@ def test_verify_archive_cli_runs_partial_diff_restore_test_with_warning(
     )
     assert "Warnings encountered" in verify_output
     assert _restored_basenames(env) == {"changed.txt"}
+    with sqlite3.connect(metrics_db) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT * FROM verification_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row["status"] == "WARNING"
+    assert row["archive_type"] == "DIFF"
+    assert row["restore_test_passed"] == 1
+    assert row["restore_test_files_selected"] == 1
+    assert row["restore_test_files_passed"] == 1
+    assert row["restore_test_slices_unavailable"] > 0
+    assert row["restore_test_reason_code"] == "PARTIAL_COVERAGE"
 
 
 def test_verify_archive_cli_fails_on_corrupt_archive(
@@ -265,7 +297,14 @@ def test_verify_archive_cli_fails_on_corrupt_archive(
     env: EnvData,
 ) -> None:
     """Return failure when dar -t rejects the existing archive."""
-    _update_config(env, misc={"NO_FILES_VERIFICATION": "1"})
+    metrics_db = Path(env.test_dir) / "metrics.db"
+    _update_config(
+        env,
+        misc={
+            "NO_FILES_VERIFICATION": "1",
+            "METRICS_DB_PATH": str(metrics_db),
+        },
+    )
     backup_rc, backup_output = _run_cli(
         env,
         "--full-backup",
@@ -291,6 +330,14 @@ def test_verify_archive_cli_fails_on_corrupt_archive(
     assert verify_rc == 1, verify_output
     assert "Archive verification failed" in verify_output
     assert "Errors encountered" in verify_output
+    with sqlite3.connect(metrics_db) as connection:
+        row = connection.execute(
+            "SELECT status, integrity_passed, error_summary "
+            "FROM verification_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row[0] == "FAILURE"
+    assert row[1] == 0
+    assert row[2]
 
 
 def test_verify_archive_cli_fails_when_source_changed_since_backup(
