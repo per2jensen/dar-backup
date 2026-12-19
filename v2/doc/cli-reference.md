@@ -678,7 +678,7 @@ Start Datasette and open a bundled metrics dashboard in the browser.
                    A nearby free port is used automatically if taken.
 --no-browser       Start Datasette but do not open a browser window.
                    Prints the dashboard URL to stdout instead.
---view VIEW        Dashboard page to open: overview or restore-tests.
+--view VIEW        Dashboard page to open: overview, restore-tests, or verify-archive.
                    Default: overview.
 ```
 
@@ -710,4 +710,4 @@ Starts Datasette without launching a browser and prints the dashboard URL to sta
 
 #### `--view <view>`
 
-Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard for the selected metrics database. The Datasette URL, database selection, port, and headless behaviour are otherwise unchanged.
+Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard; `verify-archive` opens the standalone archive-verification history. The Datasette URL, database selection, port, and headless behaviour are otherwise unchanged.

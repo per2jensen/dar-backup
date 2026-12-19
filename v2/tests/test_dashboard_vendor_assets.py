@@ -93,7 +93,7 @@ def test_chart_bundles_identify_pinned_version_and_embedded_dependency() -> None
 def test_dashboard_uses_only_local_script_and_system_fonts() -> None:
     """Dashboard rendering must not require a CDN or remote font request."""
     allowed_project_script = "dashboard-common.js"
-    for page in ("dashboard.html", "restore-tests.html"):
+    for page in ("dashboard.html", "restore-tests.html", "verify-archive.html"):
         html = (DATA_ROOT / page).read_text(encoding="utf-8")
         collector = _ScriptCollector()
         collector.feed(html)

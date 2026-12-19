@@ -1787,6 +1787,7 @@ def _run_verify_archive(
     config_settings: ConfigSettings,
     archive_base: str,
     backup_definition_path: str,
+    prereq_status: Optional[str] = None,
 ) -> list[tuple[str, int]]:
     """Run integrity and restore-test verification for an existing archive.
 
@@ -1796,6 +1797,7 @@ def _run_verify_archive(
         archive_base: Archive base path without a slice suffix.
         backup_definition_path: Backup-definition file used to locate source
             files for restore comparison.
+        prereq_status: Result of the configured PREREQ phase, or None.
 
     Returns:
         Result messages and exit codes in the same form used by backup runs.
@@ -1852,6 +1854,8 @@ def _run_verify_archive(
             "finished_at": finished_at.isoformat(),
             "duration_secs": (finished_at - started_at).total_seconds(),
             "status": status,
+            "prereq_status": prereq_status,
+            "postreq_status": None,
             "integrity_passed": integrity_passed,
             "restore_test_passed": restore_test_passed,
             "restore_test_files_eligible": (
@@ -4296,6 +4300,7 @@ def main() -> None:
                         config_settings,
                         verify_archive_path,
                         verify_archive_definition_path,
+                        prereq_status=prereq_status,
                     )
                 )
             except BackupError as exc:

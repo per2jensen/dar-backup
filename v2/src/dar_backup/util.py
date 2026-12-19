@@ -1743,6 +1743,8 @@ CREATE TABLE IF NOT EXISTS verification_runs (
     finished_at                     TEXT,
     duration_secs                   REAL,
     status                          TEXT    NOT NULL CHECK (status IN ('SUCCESS', 'WARNING', 'FAILURE')),
+    prereq_status                   TEXT    CHECK (prereq_status  IS NULL OR prereq_status  IN ('SUCCESS', 'FAILURE')),
+    postreq_status                  TEXT    CHECK (postreq_status IS NULL OR postreq_status IN ('SUCCESS', 'FAILURE')),
     integrity_passed                INTEGER,
     restore_test_passed             INTEGER,
     restore_test_files_eligible     INTEGER,
@@ -1890,6 +1892,11 @@ _METRICS_MIGRATIONS: list[tuple[str, str]] = [
     ("restore_test_reason_code",      "TEXT"),
 ]
 
+_VERIFICATION_MIGRATIONS: list[tuple[str, str]] = [
+    ("prereq_status", "TEXT"),
+    ("postreq_status", "TEXT"),
+]
+
 
 # Stable IDs matching the seeds in restore_test_fail_reasons.
 RESTORE_FAIL_CONTENT_MISMATCH: int = 1
@@ -1924,6 +1931,15 @@ def ensure_metrics_db(db_path: str) -> None:
                     f"ALTER TABLE backup_runs ADD COLUMN {col_name} {col_type}"
                 )
                 added_columns.add(col_name)
+
+        verification_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(verification_runs)")
+        }
+        for col_name, col_type in _VERIFICATION_MIGRATIONS:
+            if col_name not in verification_columns:
+                conn.execute(
+                    f"ALTER TABLE verification_runs ADD COLUMN {col_name} {col_type}"
+                )
 
         restore_count_columns = {
             "restore_test_files_selected",
@@ -2249,6 +2265,8 @@ def write_verification_run(metrics: dict, config_settings) -> None:
             "finished_at",
             "duration_secs",
             "status",
+            "prereq_status",
+            "postreq_status",
             "integrity_passed",
             "restore_test_passed",
             "restore_test_files_eligible",
@@ -2346,7 +2364,8 @@ def write_cleanup_run(metrics: dict, config_settings) -> None:
 
 def update_postreq_status(run_id: str, status: str, config_settings) -> None:
     """
-    Set postreq_status for every backup_runs row that belongs to this run.
+    Set postreq_status for every backup_runs and verification_runs row that
+    belongs to this run.
 
     Called after requirements('POSTREQ', …) resolves (success or failure) so
     that the Dashboard can show the POST phase result alongside each backup row.
@@ -2364,9 +2383,14 @@ def update_postreq_status(run_id: str, status: str, config_settings) -> None:
         return
     try:
         db_path = os.path.expanduser(os.path.expandvars(db_path))
+        ensure_metrics_db(db_path)
         with closing(sqlite3.connect(db_path)) as conn:
             conn.execute(
                 "UPDATE backup_runs SET postreq_status = ? WHERE run_id = ?",
+                (status, run_id),
+            )
+            conn.execute(
+                "UPDATE verification_runs SET postreq_status = ? WHERE run_id = ?",
                 (status, run_id),
             )
             conn.commit()

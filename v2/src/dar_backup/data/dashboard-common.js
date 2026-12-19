@@ -5,6 +5,7 @@ const DASHBOARD_DEFAULT_MAX_SAMPLES = 5;
 const DASHBOARD_VIEW_PAGES = Object.freeze({
   overview: 'dashboard.html',
   'restore-tests': 'restore-tests.html',
+  'verify-archive': 'verify-archive.html',
 });
 const BACKUP_TYPES = Object.freeze(['FULL', 'DIFF', 'INCR']);
 
@@ -440,6 +441,154 @@ function buildRestoreSamplesSql(state, focusedBackupId, maxSamples, hasFailReaso
   ORDER BY backup_id, sample_rank`;
 }
 
+function buildVerificationFilterPredicates(state, alias = '') {
+  const col = column => _qualified(alias, column);
+  const clauses = [];
+  if (state.definition) {
+    clauses.push(`${col('backup_definition')} = ${sqlString(state.definition)}`);
+  }
+  if (state.backupType) {
+    clauses.push(`${col('archive_type')} = ${sqlString(normalizeBackupType(state.backupType))}`);
+  }
+  if (state.timeRange.from) {
+    clauses.push(`datetime(${col('started_at')}) >= datetime(${sqlString(state.timeRange.from)})`);
+  }
+  if (state.timeRange.to) {
+    clauses.push(`datetime(${col('started_at')}) <= datetime(${sqlString(state.timeRange.to)})`);
+  }
+  if (!state.includePrereq) {
+    clauses.push(`(${col('prereq_status')} IS NULL OR ${col('prereq_status')} = 'SUCCESS')`);
+  }
+  if (!state.includePostreq) {
+    clauses.push(`(${col('postreq_status')} IS NULL OR ${col('postreq_status')} = 'SUCCESS')`);
+  }
+  return clauses;
+}
+
+function buildVerificationRunLimitClause(state, baseAlias = 'v', countAlias = 'v2') {
+  if (state.runs == null) return '';
+  const runLimit = requirePositiveInteger(state.runs, 'Run limit');
+  const clauses = [
+    `${countAlias}.backup_definition = ${baseAlias}.backup_definition`,
+  ];
+  if (state.backupType) {
+    clauses.push(`${countAlias}.archive_type = ${sqlString(normalizeBackupType(state.backupType))}`);
+  }
+  if (state.timeRange.from) {
+    clauses.push(`datetime(${countAlias}.started_at) >= datetime(${sqlString(state.timeRange.from)})`);
+  }
+  if (state.timeRange.to) {
+    clauses.push(`datetime(${countAlias}.started_at) <= datetime(${sqlString(state.timeRange.to)})`);
+  }
+  if (!state.includePrereq) {
+    clauses.push(`(${countAlias}.prereq_status IS NULL OR ${countAlias}.prereq_status = 'SUCCESS')`);
+  }
+  if (!state.includePostreq) {
+    clauses.push(`(${countAlias}.postreq_status IS NULL OR ${countAlias}.postreq_status = 'SUCCESS')`);
+  }
+  clauses.push(
+    `(${countAlias}.started_at > ${baseAlias}.started_at OR ` +
+    `(${countAlias}.started_at = ${baseAlias}.started_at AND ${countAlias}.id > ${baseAlias}.id))`
+  );
+  return `(SELECT COUNT(*) FROM verification_runs ${countAlias} WHERE ${clauses.join(' AND ')}) < ${runLimit}`;
+}
+
+function buildSelectedVerificationsCte(state) {
+  const clauses = [];
+  const limitClause = buildVerificationRunLimitClause(state, 'v', 'v2');
+  if (limitClause) clauses.push(limitClause);
+  clauses.push(...buildVerificationFilterPredicates(state, 'v'));
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  return `SELECT v.*
+          FROM verification_runs v
+          ${where}
+          ORDER BY v.backup_definition, v.started_at DESC, v.id DESC`;
+}
+
+function buildVerificationRunsSql(state, hasSamples) {
+  const selectedVerifications = buildSelectedVerificationsCte(state);
+  const runColumns = `v.id, v.run_id, v.backup_definition, v.archive_name,
+    v.archive_type, v.archive_path, v.started_at, v.finished_at,
+    v.duration_secs, v.status, v.prereq_status, v.postreq_status,
+    v.integrity_passed, v.restore_test_passed,
+    v.restore_test_files_eligible, v.restore_test_files_selected,
+    v.restore_test_files_passed, v.restore_test_files_failed,
+    v.restore_test_files_skipped,
+    v.restore_test_slices_total, v.restore_test_slices_predicted,
+    v.restore_test_slices_extracted, v.restore_test_slices_verified,
+    v.restore_test_slices_unavailable,
+    v.restore_test_unavailable_slice_numbers,
+    v.restore_test_reason_code, v.error_summary`;
+  if (hasSamples) {
+    return `WITH selected_verifications AS (
+      ${selectedVerifications}
+    )
+    SELECT ${runColumns},
+           COUNT(s.id) AS samples_total,
+           COALESCE(SUM(CASE WHEN s.result = 'PASS' THEN 1 ELSE 0 END), 0) AS samples_pass,
+           COALESCE(SUM(CASE WHEN s.result = 'FAIL' THEN 1 ELSE 0 END), 0) AS samples_fail,
+           COALESCE(SUM(CASE WHEN s.result = 'SKIP' THEN 1 ELSE 0 END), 0) AS samples_skip
+    FROM selected_verifications v
+    LEFT JOIN restore_test_samples s
+      ON s.run_id = v.run_id
+     AND s.backup_definition = v.backup_definition
+     AND s.archive_name = v.archive_name
+    GROUP BY v.id
+    ORDER BY v.backup_definition, v.started_at DESC, v.id DESC`;
+  }
+  return `WITH selected_verifications AS (
+    ${selectedVerifications}
+  )
+  SELECT ${runColumns},
+         0 AS samples_total, 0 AS samples_pass, 0 AS samples_fail, 0 AS samples_skip
+  FROM selected_verifications v
+  ORDER BY v.backup_definition, v.started_at DESC, v.id DESC`;
+}
+
+function buildVerificationSamplesSql(state, maxRestoredFiles, hasFailReasons) {
+  const selectedVerifications = buildSelectedVerificationsCte(state);
+  const failReasonSelect = hasFailReasons ? 'f.code' : 'NULL';
+  const failReasonJoin = hasFailReasons
+    ? 'LEFT JOIN restore_test_fail_reasons f ON f.id = s.fail_reason_id'
+    : '';
+  const limitClause = maxRestoredFiles == null
+    ? ''
+    : `WHERE restored_rank <= ${requirePositiveInteger(maxRestoredFiles, 'Restored-file limit')}`;
+  return `WITH selected_verifications AS (
+    ${selectedVerifications}
+  ),
+  ranked_restored_files AS (
+    SELECT v.id AS verification_id,
+           s.id AS sample_id,
+           s.file_path,
+           s.file_size_bytes,
+           s.result,
+           ${failReasonSelect} AS fail_reason,
+           s.fail_detail,
+           s.tested_at,
+           ROW_NUMBER() OVER (
+             PARTITION BY v.id
+             ORDER BY CASE s.result
+                        WHEN 'FAIL' THEN 0
+                        WHEN 'SKIP' THEN 1
+                        ELSE 2
+                      END,
+                      s.file_path ASC,
+                      s.id ASC
+           ) AS restored_rank
+    FROM selected_verifications v
+    JOIN restore_test_samples s
+      ON s.run_id = v.run_id
+     AND s.backup_definition = v.backup_definition
+     AND s.archive_name = v.archive_name
+    ${failReasonJoin}
+  )
+  SELECT *
+  FROM ranked_restored_files
+  ${limitClause}
+  ORDER BY verification_id, restored_rank`;
+}
+
 /* ── URL state and navigation ───────────────────────────────────── */
 
 function utcIsoToLocalDate(value) {
@@ -593,9 +742,15 @@ async function populateDefDropdown(options = {}) {
     ? (new URLSearchParams(window.location.search).get('definition') || '')
     : select.value.trim();
   try {
+    const tableName = options.tableName === 'verification_runs'
+      ? 'verification_runs'
+      : 'backup_runs';
+    const whereClause = tableName === 'backup_runs'
+      ? 'WHERE archive_deleted_at IS NULL'
+      : '';
     const rows = await query(
-      `SELECT DISTINCT backup_definition FROM backup_runs
-       WHERE archive_deleted_at IS NULL
+      `SELECT DISTINCT backup_definition FROM ${tableName}
+       ${whereClause}
        ORDER BY backup_definition`
     );
     while (select.options.length > 1) select.remove(1);

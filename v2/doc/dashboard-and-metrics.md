@@ -163,6 +163,33 @@ that no longer exists, or a selected database without the restore-sample
 tables. Zero recorded outcomes display a pass rate of `N/A`. Genuine
 connectivity and query errors remain visible as errors.
 
+### Archive verification dashboard
+
+The third dashboard view shows standalone `dar-backup --verify-archive` history
+from `verification_runs`. Open it from the **Archive verifications** link in the
+dashboard header or directly with:
+
+```bash
+dar-backup-dashboard --view verify-archive
+```
+
+It supports the same definition, archive type, **Runs**, inclusive local-date
+range, and PREREQ/POSTREQ filters as the other dashboard pages. **Runs** limits
+how many recent verification runs are selected per definition.
+
+The **Max restored files / verification** control limits only how many linked
+`restore_test_samples` rows are displayed under each verification run. It
+defaults to five; select **All** to show every recorded row. Summary counts,
+file pass/fail totals, and slice coverage always use the complete run and
+sample data. When a display cap is active, file rows are ordered `FAIL`, `SKIP`,
+then `PASS`, so failures cannot be hidden.
+
+Each verification run shows its archive type, status, integrity and
+restore-test outcomes, selected/passed/failed/skipped file counts, verified and
+unavailable slices, reason code, duration, archive name, and warning/error
+summary. Missing tables, empty result sets, unmatched filters, and runs without
+linked file rows each render an explicit empty state.
+
 ### Reading the trend charts
 
 [![dar-backup trend panels](dar-backup-dashboard-trends.png)](dar-backup-dashboard-trends.png)
@@ -287,6 +314,9 @@ dar-backup-dashboard --port 8010
 # Open the restore-test dashboard
 dar-backup-dashboard --view restore-tests
 
+# Open the archive-verification dashboard
+dar-backup-dashboard --view verify-archive
+
 # Headless — print URL only, useful in scripts
 dar-backup-dashboard --no-browser
 
@@ -301,16 +331,15 @@ dar-backup-dashboard --version
 
 The dashboards are a self-contained static asset directory bundled below
 `dar_backup/data/`. The directory contains the backup overview
-(`dashboard.html`), the restore-test view (`restore-tests.html`), their shared
-theme and query/filter helpers (`dashboard.css` and `dashboard-common.js`), a
-pinned local Chart.js runtime, and license notices. System UI and monospace
-fonts are used, so no web font is requested. When `dar-backup-dashboard`
-starts, it launches Datasette with `--static dashboard:<html_dir>` and opens
-either `/dashboard/dashboard.html` (the default) or
-`/dashboard/restore-tests.html` according to `--view`. The Datasette base URL
-and actual SQLite database name are appended as encoded query parameters, so
-both the standard database filename and custom `--db` filenames select the
-correct data source automatically.
+(`dashboard.html`), the restore-test view (`restore-tests.html`), the
+archive-verification view (`verify-archive.html`), their shared theme and
+query/filter helpers (`dashboard.css` and `dashboard-common.js`), a pinned local
+Chart.js runtime, and license notices. System UI and monospace fonts are used,
+so no web font is requested. When `dar-backup-dashboard` starts, it launches
+Datasette with `--static dashboard:<html_dir>` and opens the page selected by
+`--view`. The Datasette base URL and actual SQLite database name are appended as
+encoded query parameters, so both the standard database filename and custom
+`--db` filenames select the correct data source automatically.
 
 The dashboard queries the metrics database directly via Datasette's JSON API
 (`/<db>.json?sql=...`).  The Datasette URL field at the top of the page can be
@@ -531,7 +560,7 @@ appends one `verification_runs` row instead of creating a fabricated
 | --- | --- |
 | Identity | `id`, `run_id`, `backup_definition`, `archive_name`, `archive_type`, `archive_path` |
 | Timing | `started_at`, `finished_at`, `duration_secs` |
-| Outcome | `status` (`SUCCESS`, `WARNING`, `FAILURE`), `integrity_passed`, `restore_test_passed`, `error_summary` |
+| Outcome | `status` (`SUCCESS`, `WARNING`, `FAILURE`), `prereq_status`, `postreq_status`, `integrity_passed`, `restore_test_passed`, `error_summary` |
 | Restore-test metrics | `restore_test_files_eligible`, `restore_test_files_selected`, `restore_test_files_passed`, `restore_test_files_failed`, `restore_test_files_skipped`, `restore_test_slices_total`, `restore_test_slices_predicted`, `restore_test_slices_extracted`, `restore_test_slices_verified`, `restore_test_slices_unavailable`, `restore_test_unavailable_slice_numbers`, `restore_test_reason_code` |
 | Provenance | `hostname`, `dar_backup_version`, `dar_version` |
 

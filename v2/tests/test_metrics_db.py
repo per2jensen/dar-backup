@@ -23,6 +23,7 @@ from dar_backup.util import (
     _METRICS_MIGRATIONS,
     ensure_metrics_db,
     mark_archive_metrics_deleted,
+    update_postreq_status,
     write_cleanup_run,
     write_metrics_row,
     write_verification_run,
@@ -262,7 +263,11 @@ def test_ensure_metrics_db_creates_audit_tables_and_indexes(tmp_path):
             row[0]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
         }
+        verification_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(verification_runs)")
+        }
     assert {"verification_runs", "cleanup_runs"} <= tables
+    assert {"prereq_status", "postreq_status"} <= verification_columns
     assert {
         "idx_runs_run_id",
         "idx_samples_run_archive",
@@ -271,6 +276,33 @@ def test_ensure_metrics_db_creates_audit_tables_and_indexes(tmp_path):
         "idx_cleanup_runs_run_id",
         "idx_cleanup_runs_archive",
     } <= indexes
+
+
+def test_ensure_metrics_db_migrates_verification_status_columns(tmp_path):
+    """Existing verification_runs tables gain PRE/POST status columns."""
+    db = str(tmp_path / "metrics.db")
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE verification_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                backup_definition TEXT NOT NULL,
+                archive_name TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+    ensure_metrics_db(db)
+
+    with closing(sqlite3.connect(db)) as conn:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(verification_runs)")
+        }
+    assert {"prereq_status", "postreq_status"} <= columns
 
 
 def test_ensure_metrics_db_backfills_restore_counts_from_samples(tmp_path):
@@ -403,6 +435,32 @@ def test_audit_writers_are_noop_without_metrics_path():
     """Audit writers remain safe when metrics are disabled or invalid."""
     write_verification_run({}, SimpleNamespace())
     write_cleanup_run({}, SimpleNamespace())
+
+
+def test_update_postreq_status_updates_verification_runs(tmp_path):
+    """POSTREQ backfill updates standalone verification audit rows."""
+    db = str(tmp_path / "metrics.db")
+    cfg = _cfg(db)
+    write_verification_run(
+        {
+            "run_id": "verification-postreq",
+            "backup_definition": "media",
+            "archive_name": "media_INCR_2026-12-16",
+            "started_at": "2026-12-19T17:00:00+00:00",
+            "status": "SUCCESS",
+            "prereq_status": "SUCCESS",
+        },
+        cfg,
+    )
+
+    update_postreq_status("verification-postreq", "FAILURE", cfg)
+
+    with closing(sqlite3.connect(db)) as conn:
+        row = conn.execute(
+            "SELECT prereq_status, postreq_status FROM verification_runs "
+            "WHERE run_id = 'verification-postreq'"
+        ).fetchone()
+    assert row == ("SUCCESS", "FAILURE")
 
 
 # ---------------------------------------------------------------------------

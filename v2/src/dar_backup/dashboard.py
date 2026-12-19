@@ -6,6 +6,7 @@ dar-backup-dashboard  —  start Datasette and open the metrics dashboard.
 Usage:
     dar-backup-dashboard
     dar-backup-dashboard --view restore-tests
+    dar-backup-dashboard --view verify-archive
     dar-backup-dashboard --db ~/dar-backup/dar-backup-metrics.db
     dar-backup-dashboard --db ~/dar-backup/dar-backup-metrics.db --port 8002
 
@@ -40,6 +41,7 @@ STARTUP_TIMEOUT = 30   # seconds to wait for Datasette to become ready
 DASHBOARD_PAGES: dict[str, str] = {
     "overview": "dashboard.html",
     "restore-tests": "restore-tests.html",
+    "verify-archive": "verify-archive.html",
 }
 
 

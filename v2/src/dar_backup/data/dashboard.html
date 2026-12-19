@@ -17,6 +17,7 @@
   <nav class="dashboard-nav" aria-label="Dashboard views">
     <a id="nav-overview" class="active" href="dashboard.html">Backup overview</a>
     <a id="nav-restore-tests" href="restore-tests.html">Restore tests</a>
+    <a id="nav-verify-archive" href="verify-archive.html">Archive verifications</a>
   </nav>
   <span id="last-updated"></span>
 </header>
@@ -638,6 +639,7 @@ function refreshDashboardNavigation() {
   const focus = parseBackupFocus();
   const overview = document.getElementById('nav-overview');
   const restore = document.getElementById('nav-restore-tests');
+  const verifyArchive = document.getElementById('nav-verify-archive');
   const focusBack = document.getElementById('focus-back');
   const focusAll = document.getElementById('focus-all');
   if (overview) {
@@ -650,6 +652,12 @@ function refreshDashboardNavigation() {
     restore.href = buildDashboardUrl(
       DASHBOARD_VIEW_PAGES['restore-tests'],
       { keepBackupId: focus.present },
+    );
+  }
+  if (verifyArchive) {
+    verifyArchive.href = buildDashboardUrl(
+      DASHBOARD_VIEW_PAGES['verify-archive'],
+      { backupId: null },
     );
   }
   if (focusBack) {

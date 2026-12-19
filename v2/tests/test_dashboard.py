@@ -227,6 +227,11 @@ class TestGetDashboardHtmlPath:
         path = get_dashboard_html_path("restore-tests")
         assert path.endswith("restore-tests.html")
 
+    def test_get_dashboard_html_path_verify_archive_returns_new_page(self) -> None:
+        """The verify-archive view resolves to its bundled page."""
+        path = get_dashboard_html_path("verify-archive")
+        assert path.endswith("verify-archive.html")
+
     def test_get_dashboard_html_path_unknown_view_raises(self) -> None:
         """An unknown view name is rejected with a descriptive ValueError."""
         with pytest.raises(ValueError, match="Unknown dashboard view"):
@@ -435,6 +440,38 @@ class TestMain:
 
         assert exc_info.value.code == 2
         mock_check.assert_not_called()
+
+    def test_main_verify_archive_view_opens_verification_page(
+        self,
+        tmp_path: pytest.TempPathFactory,
+    ) -> None:
+        """--view verify-archive opens the standalone verification page."""
+        db_file = tmp_path / "metrics.db"
+        db_file.touch()
+
+        mock_proc = MagicMock()
+        mock_proc.wait = MagicMock(side_effect=[KeyboardInterrupt, None])
+        mock_proc.terminate = MagicMock()
+
+        with patch("dar_backup.dashboard.check_datasette_installed", return_value=True), \
+             patch("dar_backup.dashboard.resolve_config_file", return_value=str(tmp_path / "c.conf")), \
+             patch("dar_backup.dashboard.resolve_db_path", return_value=str(db_file)), \
+             patch("dar_backup.dashboard.get_dashboard_html_path", return_value=str(tmp_path / "verify-archive.html")) as mock_html_path, \
+             patch("dar_backup.dashboard.find_free_port", return_value=8001), \
+             patch("dar_backup.dashboard.get_datasette_path", return_value="/usr/bin/datasette"), \
+             patch("dar_backup.dashboard.subprocess.Popen", return_value=mock_proc), \
+             patch("dar_backup.dashboard.wait_for_datasette", return_value=True), \
+             patch("webbrowser.open") as mock_browser, \
+             patch("sys.argv", ["dar-backup-dashboard", "--view", "verify-archive"]), \
+             patch("builtins.print"), \
+             pytest.raises(SystemExit) as exc_info:
+            main()
+
+        assert exc_info.value.code == 0
+        assert DASHBOARD_PAGES["verify-archive"] == "verify-archive.html"
+        mock_html_path.assert_called_once_with("verify-archive")
+        parsed = urllib.parse.urlsplit(mock_browser.call_args.args[0])
+        assert parsed.path == "/dashboard/verify-archive.html"
 
     def test_main_no_browser_flag_skips_browser(self, tmp_path: pytest.TempPathFactory) -> None:
         """--no-browser flag prevents webbrowser.open from being called."""
