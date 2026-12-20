@@ -335,6 +335,7 @@ Long-term recovery benefits from multiple independent layers of verification and
 | [Getting Started](v2/doc/getting-started.md) | Manual setup for a real installation |
 | [Configuration Reference](v2/doc/config-reference.md) | Config file, .darrc, backup definitions, config history |
 | [Restoring](v2/doc/restoring.md) | Choose a restore method, understand target safety, and follow restore examples |
+| [Standalone Archive Verification](v2/doc/archive-verification.md) | Verify integrity and restore random files from an archive stored anywhere |
 | [PAR2 Redundancy](v2/doc/par2.md) | Verify, repair, and create PAR2 files |
 | [systemd Setup](v2/doc/systemd-setup.md) | Generate and install systemd timers/services |
 | [Shell Autocompletion](v2/doc/shell-completion.md) | Bash and zsh tab-completion setup |
