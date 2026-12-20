@@ -5,6 +5,10 @@ High-level release summary. For detailed per-release notes see [v2/Changelog.md]
 
 ## v2-1.1.13 - not released
 
+- [BUGFIX] test-restores when selecting files from slices
+- New dashboard views: `Restore tests` and `Archive verifications`
+- New tool `archive-verification`, run a verification on any archive anywhere and restore some files
+
 ## v2-1.1.12 - 2026-11-12
 
 - Optional mount identity checks protect backup and separate manager/PAR2 destinations from writes to exposed underlying directories. Required backup/catalog mismatches record `PREFLIGHT_FAILED`; unavailable PAR2 storage preserves the verified backup as `WARNING` with `PAR2_PREFLIGHT_FAILED`; genuine current-archive skips carry `ALREADY_CURRENT`
