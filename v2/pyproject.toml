@@ -71,6 +71,7 @@ ignore = [
 
 [project.scripts]
 dar-backup = "dar_backup.dar_backup:main"
+archive-verification = "dar_backup.archive_verification:main"
 cleanup = "dar_backup.cleanup:main"
 clean-log = "dar_backup.clean_log:main"
 manager = "dar_backup.manager:main"

@@ -115,6 +115,10 @@ The backup definition is inferred from the standard archive filename `<definitio
 
 The command returns `0` when archive integrity and the executed restore comparisons pass, `2` when they pass with a partial-coverage warning, and `1` when argument resolution, archive integrity, extraction, or comparison fails. It never writes a `backup_runs` row; when metrics are enabled it records a `verification_runs` row and links its `restore_test_samples` rows through the same `run_id`.
 
+For configuration-free verification of an archive stored anywhere, including
+outside `BACKUP_DIR`, use the separate
+[`archive-verification`](archive-verification.md) command.
+
 #### `--list-definitions`
 
 Prints backup definition names found in `BACKUP.D_DIR` and exits. Unsafe names cause an error unless `--allow-unsafe-definition-names` is also supplied.
