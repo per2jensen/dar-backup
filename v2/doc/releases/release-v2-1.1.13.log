@@ -2294,3 +2294,7 @@ Added release annotation: 2026-12-21 → Rel. 1.1.13
  1 file changed, 73 insertions(+), 69 deletions(-)
 [1;32m✅ Clone annotation committed[0m
 [1;32mCommitting release log...[0m
+[main 232b887] post-release: dar-backup 1.1.13 — release log
+ 1 file changed, 2296 insertions(+)
+ create mode 100644 v2/doc/releases/release-v2-1.1.13.log
+[1;32m✅ Release log committed: doc/releases/release-v2-1.1.13.log[0m
