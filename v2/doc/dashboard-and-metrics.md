@@ -333,18 +333,80 @@ The dashboards are a self-contained static asset directory bundled below
 `dar_backup/data/`. The directory contains the backup overview
 (`dashboard.html`), the restore-test view (`restore-tests.html`), the
 archive-verification view (`verify-archive.html`), their shared theme and
-query/filter helpers (`dashboard.css` and `dashboard-common.js`), a pinned local
-Chart.js runtime, and license notices. System UI and monospace fonts are used,
-so no web font is requested. When `dar-backup-dashboard` starts, it launches
-Datasette with `--static dashboard:<html_dir>` and opens the page selected by
-`--view`. The Datasette base URL and actual SQLite database name are appended as
-encoded query parameters, so both the standard database filename and custom
-`--db` filenames select the correct data source automatically.
+query/filter helpers (`dashboard.css` and `dashboard-common.js`), page-specific
+same-origin scripts, a pinned local Chart.js runtime, and license notices.
+System UI and monospace fonts are used, so no web font is requested. When
+`dar-backup-dashboard` starts, it launches Datasette with
+`--static dashboard:<html_dir>` and opens the page selected by `--view`. The
+actual SQLite database name is appended as an encoded query parameter, so both
+the standard database filename and custom `--db` filenames select the correct
+data source automatically.
 
 The dashboard queries the metrics database directly via Datasette's JSON API
-(`/<db>.json?sql=...`).  The Datasette URL field at the top of the page can be
-edited and the Refresh button clicked if you want to point the dashboard at a
-different Datasette instance.
+(`/<db>.json?sql=...`) on the same origin. A `datasette` URL query parameter is
+not accepted. If you intentionally need to point the page at another Datasette
+instance, enter a clean `http://` or `https://` base URL without embedded
+credentials, a query string, or a fragment in the Datasette URL field, then
+click Refresh. The bundled launcher starts Datasette without `--cors`; enabling
+Datasette's CORS flag would allow every website to read the local metrics
+database while the viewer is running.
+
+Dashboard pages declare a Content-Security-Policy that allows scripts only from
+the same origin and requires Trusted Types for script sinks. All executable
+JavaScript is loaded from packaged files rather than inline scripts or inline
+event handlers. Database and API values are validated and escaped before
+rendering, malformed responses are rejected, and requests time out after a
+bounded interval. Filter values and limits are sent to Datasette as named
+parameters rather than interpolated into SQL text.
+
+#### Dashboard and Datasette timeouts
+
+Two independent timeout settings are defined as constants at the top of
+`dar_backup/dashboard.py`. Both values are in milliseconds and apply after
+restarting `dar-backup-dashboard`:
+
+```python
+# Maximum time the browser waits for one Datasette response.
+DASHBOARD_QUERY_TIMEOUT_MS = 15_000
+
+# Server-side SQL execution limit passed to Datasette.
+DATASETTE_SQL_TIME_LIMIT_MS = 1_000
+```
+
+- `DASHBOARD_QUERY_TIMEOUT_MS` controls the browser's per-request
+  `AbortController` timeout. It covers waiting for Datasette, SQL execution,
+  network-filesystem reads, JSON serialization, and transfer back to the
+  browser. The launcher passes this value to dashboard pages as the validated
+  `query_timeout_ms` URL option. A page opened directly without that option
+  falls back to 15 seconds.
+- `DATASETTE_SQL_TIME_LIMIT_MS` controls Datasette's `sql_time_limit_ms`
+  setting. It limits server-side SQL execution independently of the browser.
+  The launcher supplies it with
+  `--setting sql_time_limit_ms <value>`.
+
+Keep `DATASETTE_SQL_TIME_LIMIT_MS` lower than
+`DASHBOARD_QUERY_TIMEOUT_MS`. That ordering lets Datasette interrupt an
+overlong query and return a structured error before the browser aborts the
+request. Both values must be positive integers. Startup fails on invalid
+values and prints a warning when the Datasette limit is equal to or greater
+than the browser timeout.
+
+For a large metrics database on NFS, SMB, or another network filesystem, raise
+both values together—for example:
+
+```python
+DASHBOARD_QUERY_TIMEOUT_MS = 60_000
+DATASETTE_SQL_TIME_LIMIT_MS = 45_000
+```
+
+Timeouts can occur when SQLite I/O is delayed by a network filesystem or lock
+contention, when broad date ranges or `All` run limits produce expensive
+queries, when a large history must be serialized as JSON, or when a manually
+configured remote Datasette instance has high latency. Datasette's SQL timer
+does not fire while SQLite is blocked inside filesystem I/O, so the browser
+timeout can trigger first on a stalled network drive. Aborting the browser
+request does not guarantee that Datasette immediately stops work already in
+progress.
 
 Press `Ctrl+C` in the terminal to shut down Datasette when you are done.
 
@@ -355,9 +417,11 @@ bundle are shipped under `dar_backup/data/vendor/`; Chart.js embeds
 `@kurkle/color` 0.3.2. Both projects use the MIT license. Exact source URLs,
 source-tarball hashes, packaged-file hashes, versions, and license paths are
 recorded in `vendor/vendor-manifest.json`. Tests reject unlisted vendored
-JavaScript, missing notices, version drift, and checksum drift. The project-written
-`dashboard-common.js` carries its own GPL license identifier and is not part of
-the third-party vendor manifest.
+JavaScript, missing notices, version drift, and checksum drift. The
+project-written dashboard scripts are `dashboard-common.js`,
+`dashboard-overview.js`, `dashboard-restore-tests.js`, and
+`dashboard-verify-archive.js`; each carries its own GPL license identifier and
+is not part of the third-party vendor manifest.
 
 Maintainers update the pinned files with:
 

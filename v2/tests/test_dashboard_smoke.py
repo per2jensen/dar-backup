@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../s
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from dar_backup.command_runner import CommandRunner
+from dar_backup.dashboard import DATASETTE_SQL_TIME_LIMIT_MS
 from envdata import EnvData
 
 pytestmark = [
@@ -207,6 +208,13 @@ def test_dashboard_starts_and_serves_metrics_db(
         )
         assert resp.status == 200, f"/-/versions returned HTTP {resp.status}"
 
+        settings_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/-/settings.json",
+            timeout=5,
+        )
+        settings = json.loads(settings_response.read())
+        assert settings["sql_time_limit_ms"] == DATASETTE_SQL_TIME_LIMIT_MS
+
         sql_url = (
             f"http://127.0.0.1:{port}/{db_stem}.json"
             "?sql=SELECT+COUNT(*)+AS+n+FROM+backup_runs"
@@ -215,6 +223,19 @@ def test_dashboard_starts_and_serves_metrics_db(
         data = json.loads(resp2.read())
         count = data["rows"][0][0]
         assert count >= 1, f"Expected ≥1 row in backup_runs via Datasette, got {count}"
+
+        bound_query = urllib.parse.urlencode({
+            "sql": "SELECT :value AS value",
+            "value": "bound-from-dashboard",
+            "_shape": "objects",
+        })
+        bound_response = urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/{db_stem}.json?{bound_query}",
+            timeout=5,
+        )
+        assert json.loads(bound_response.read())["rows"] == [
+            {"value": "bound-from-dashboard"}
+        ]
 
         schema_query = urllib.parse.urlencode({
             "sql": (
@@ -244,6 +265,9 @@ def test_dashboard_starts_and_serves_metrics_db(
         dashboard_html = dashboard_response.read().decode("utf-8")
         assert 'src="vendor/chart.umd.min.js"' in dashboard_html
         assert 'src="dashboard-common.js"' in dashboard_html
+        assert 'src="dashboard-overview.js"' in dashboard_html
+        assert "script-src 'self'" in dashboard_html
+        assert "Access-Control-Allow-Origin" not in dashboard_response.headers
 
         restore_response = urllib.request.urlopen(
             f"http://127.0.0.1:{port}/dashboard/restore-tests.html",
@@ -252,6 +276,7 @@ def test_dashboard_starts_and_serves_metrics_db(
         assert restore_response.status == 200
         restore_html = restore_response.read().decode("utf-8")
         assert 'src="dashboard-common.js"' in restore_html
+        assert 'src="dashboard-restore-tests.js"' in restore_html
         assert 'href="dashboard.css"' in restore_html
 
         common_response = urllib.request.urlopen(
@@ -260,6 +285,20 @@ def test_dashboard_starts_and_serves_metrics_db(
         )
         assert common_response.status == 200
         assert "function buildRestoreRunsSql" in common_response.read().decode("utf-8")
+
+        for script_name in (
+            "dashboard-overview.js",
+            "dashboard-restore-tests.js",
+            "dashboard-verify-archive.js",
+        ):
+            script_response = urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/dashboard/{script_name}",
+                timeout=5,
+            )
+            assert script_response.status == 200
+            assert "SPDX-License-Identifier: GPL-3.0-or-later" in (
+                script_response.read().decode("utf-8")
+            )
 
         css_response = urllib.request.urlopen(
             f"http://127.0.0.1:{port}/dashboard/dashboard.css",

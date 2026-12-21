@@ -2,14 +2,14 @@
 """
 Static structure tests for the bundled dashboard pages and shared assets.
 
-These tests verify that the HTML and inline JavaScript contain the constructs
-required for correct behaviour and graceful degradation — without executing
-any JavaScript (no browser dependency).
+These tests verify that the HTML and project JavaScript contain the constructs
+required for correct behaviour, graceful degradation, and restrictive browser
+security policy without executing JavaScript (no browser dependency).
 
 Covered:
-  - Local Chart.js script tag has the onerror handler that sets _chartjsFailed
+  - Local Chart.js script loads without inline event handlers
   - Required DOM element IDs exist for the degradation path
-  - buildTrendPanels() contains the Chart.js failure guard
+  - buildTrendPanels() contains the Chart.js availability guard
   - The guard hides the trends section label and shows a plain-text warning
   - The warning message identifies the packaged Chart.js asset
   - The three granularity buttons exist with correct data-gran attributes
@@ -32,9 +32,11 @@ pytestmark = pytest.mark.unit
 _DATA_ROOT = Path(__file__).parent.parent / "src" / "dar_backup" / "data"
 _HTML_PATH = _DATA_ROOT / "dashboard.html"
 _COMMON_JS_PATH = _DATA_ROOT / "dashboard-common.js"
+_PAGE_JS_PATH = _DATA_ROOT / "dashboard-overview.js"
 _CSS_PATH = _DATA_ROOT / "dashboard.css"
 _HTML: str = _HTML_PATH.read_text(encoding="utf-8")
 _COMMON_JS: str = _COMMON_JS_PATH.read_text(encoding="utf-8")
+_PAGE_JS: str = _PAGE_JS_PATH.read_text(encoding="utf-8")
 _CSS: str = _CSS_PATH.read_text(encoding="utf-8")
 
 
@@ -43,12 +45,13 @@ _CSS: str = _CSS_PATH.read_text(encoding="utf-8")
 # ---------------------------------------------------------------------------
 
 class _AttrCollector(HTMLParser):
-    """Collects tag attributes indexed by (tag, id) and all script content."""
+    """Collect tag attributes, script sources, and inline script content."""
 
     def __init__(self) -> None:
         super().__init__()
         self.by_id:    dict[str, dict[str, str]] = {}   # id  → attrs dict
         self.by_tag:   dict[str, list[dict[str, str]]] = {}  # tag → [attrs, …]
+        self.script_sources: list[str] = []
         self._in_script = False
         self.script_blocks: list[str] = []
         self._buf = ""
@@ -59,8 +62,11 @@ class _AttrCollector(HTMLParser):
         if "id" in attr_dict:
             self.by_id[attr_dict["id"]] = attr_dict
         if tag == "script":
-            self._in_script = True
-            self._buf = ""
+            if attr_dict.get("src"):
+                self.script_sources.append(attr_dict["src"])
+            else:
+                self._in_script = True
+                self._buf = ""
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "script" and self._in_script:
@@ -79,8 +85,8 @@ class _AttrCollector(HTMLParser):
 
     @property
     def all_js(self) -> str:
-        """Shared dashboard JavaScript plus this page's inline script."""
-        return _COMMON_JS + "\n" + self.inline_js
+        """Shared dashboard JavaScript plus this page's JavaScript file."""
+        return _COMMON_JS + "\n" + _PAGE_JS
 
 
 @pytest.fixture(scope="module")
@@ -110,21 +116,15 @@ class TestChartJsScriptTag:
         """A script tag loading the packaged Chart.js runtime must be present."""
         self._chartjs_script(dom)  # raises if not found
 
-    def test_chartjs_onerror_sets_flag(self, dom: _AttrCollector) -> None:
-        """The onerror attribute must set window._chartjsFailed so the JS guard works."""
+    def test_chartjs_uses_no_inline_event_handler(self, dom: _AttrCollector) -> None:
+        """CSP-safe Chart.js loading must not rely on an inline onerror handler."""
         attrs = self._chartjs_script(dom)
-        onerror = attrs.get("onerror", "")
-        assert "_chartjsFailed" in onerror, (
-            f"Chart.js <script> onerror must set _chartjsFailed; got: {onerror!r}"
-        )
+        assert "onerror" not in attrs
 
-    def test_chartjs_onerror_assigns_true(self, dom: _AttrCollector) -> None:
-        """The flag must be assigned a truthy value (=true)."""
+    def test_chartjs_script_is_deferred(self, dom: _AttrCollector) -> None:
+        """Deferred loading keeps Chart.js ordered after parsing without inline JS."""
         attrs = self._chartjs_script(dom)
-        onerror = attrs.get("onerror", "")
-        assert "true" in onerror.lower(), (
-            f"onerror should assign true; got: {onerror!r}"
-        )
+        assert "defer" in attrs
 
     def test_chartjs_loaded_from_local_vendor_directory(self, dom: _AttrCollector) -> None:
         """Chart.js must load from the packaged vendor directory without a CDN."""
@@ -152,6 +152,49 @@ class TestRequiredDomElements:
             "Element id='trends-section-label' not found — "
             "degradation path cannot hide the section heading"
         )
+
+
+class TestBrowserSecurityPolicy:
+    """Dashboard pages must enforce a restrictive, script-safe browser policy."""
+
+    def test_content_security_policy_blocks_inline_and_remote_scripts(
+        self,
+        dom: _AttrCollector,
+    ) -> None:
+        """CSP must allow only same-origin scripts and Trusted Types policy output."""
+        meta = [
+            attrs for attrs in dom.by_tag.get("meta", [])
+            if attrs.get("http-equiv", "").lower() == "content-security-policy"
+        ]
+        assert len(meta) == 1
+        policy = meta[0].get("content", "")
+        assert "default-src 'self'" in policy
+        assert "script-src 'self'" in policy
+        assert "object-src 'none'" in policy
+        assert "base-uri 'none'" in policy
+        assert "trusted-types dar-backup-dashboard" in policy
+        assert "require-trusted-types-for 'script'" in policy
+
+    def test_page_has_no_inline_script_or_event_handlers(
+        self,
+        dom: _AttrCollector,
+    ) -> None:
+        """All executable code must live in packaged same-origin files."""
+        assert dom.inline_js.strip() == ""
+        assert dom.script_sources == [
+            "vendor/chart.umd.min.js",
+            "dashboard-common.js",
+            "dashboard-overview.js",
+        ]
+        for tag_attrs in dom.by_tag.values():
+            for attrs in tag_attrs:
+                assert not any(name.lower().startswith("on") for name in attrs)
+
+    def test_trusted_types_policy_is_the_only_innerhtml_assignment(self) -> None:
+        """Dynamic markup must flow through the centralized Trusted Types helper."""
+        assert _COMMON_JS.count(".innerHTML") == 1
+        assert "element.innerHTML = toTrustedHtml(html);" in _COMMON_JS
+        assert ".innerHTML" not in _PAGE_JS
 
 
 # ---------------------------------------------------------------------------
@@ -200,18 +243,11 @@ class TestGranularityButtons:
 class TestChartJsFailureGuard:
     """buildTrendPanels() must check for local asset failure before using Chart."""
 
-    def test_guard_checks_chartjs_failed_flag(self, dom: _AttrCollector) -> None:
-        """The _chartjsFailed flag set by onerror must be checked in JS."""
-        assert "_chartjsFailed" in dom.all_js, (
-            "JS does not reference _chartjsFailed — "
-            "Chart.js load failure will not be detected at runtime"
-        )
-
     def test_guard_checks_typeof_chart(self, dom: _AttrCollector) -> None:
-        """typeof Chart === 'undefined' guard handles cases where onerror fires late."""
+        """typeof Chart === 'undefined' detects a missing packaged asset."""
         assert "typeof Chart" in dom.all_js, (
             "JS does not contain 'typeof Chart' guard — "
-            "silent failure if Chart.js loads asynchronously and is still undefined"
+            "silent failure if the packaged Chart.js asset is unavailable"
         )
 
     def test_guard_hides_section_label(self, dom: _AttrCollector) -> None:
@@ -266,7 +302,7 @@ class TestJsFunctionsPresent:
     ) -> None:
         """A custom SQLite filename must select its Datasette database automatically."""
         js = dom.all_js
-        assert "const database = params.get('database')" in js
+        assert "const database = normalizeDatabaseName(params.get('database'))" in js
         assert "getElementById('ds-db').value = database" in js
 
 
@@ -313,8 +349,8 @@ class TestRunTableContainment:
 
     def test_run_table_has_local_scroll_wrapper(self) -> None:
         """Definition cards provide a dedicated horizontal scrolling region."""
-        assert '<div class="run-table-scroll">' in _HTML
-        assert '<table class="run-table">' in _HTML
+        assert '<div class="run-table-scroll">' in _PAGE_JS
+        assert '<table class="run-table">' in _PAGE_JS
         assert ".run-table-scroll" in _CSS
         assert "overflow-x: auto" in _CSS
 
@@ -370,7 +406,7 @@ class TestSkippedOutcome:
 
     def test_skip_reason_uses_neutral_details_column(self) -> None:
         """Skip reasons must not be presented under a red Error heading."""
-        assert "<th>Details</th>" in _HTML
+        assert "<th>Details</th>" in _PAGE_JS
         assert ".detail-summary.SKIPPED" in _CSS
 
 
@@ -442,8 +478,8 @@ class TestCleanedArchiveFiltering:
         """Definition, recent, limit, and trend queries must exclude deleted rows."""
         assert "${col('archive_deleted_at')} IS NULL" in _COMMON_JS
         assert "${countAlias}.archive_deleted_at IS NULL" in _COMMON_JS
-        assert "const recentPredicates = buildBackupFilterPredicates(state, 'b')" in dom.inline_js
-        assert "const trendWhere = buildBackupFilterPredicates(state, '')" in dom.inline_js
+        assert "const recentPredicates = buildBackupFilterPredicates(state, 'b')" in _PAGE_JS
+        assert "const trendWhere = buildBackupFilterPredicates(state, '')" in _PAGE_JS
 
     def test_recent_limit_ignores_deleted_newer_rows(self, dom: _AttrCollector) -> None:
         """Deleted rows must not consume one of the configured recent-run slots."""
@@ -478,15 +514,15 @@ class TestBackupTypeFiltering:
         js = dom.all_js
         assert "const recentPredicates = buildBackupFilterPredicates(state, 'b')" in js
         assert "${recentPredicates.map(clause =>" in js
-        assert "${col('backup_type')} = ${sqlString(normalizeBackupType(state.backupType))}" in _COMMON_JS
+        assert "${col('backup_type')} = :backup_type" in _COMMON_JS
 
     def test_trend_query_applies_backup_type_clause(self, dom: _AttrCollector) -> None:
         """Trend history must use the same selected backup type."""
-        assert "buildBackupFilterPredicates(state, '')" in dom.inline_js
+        assert "buildBackupFilterPredicates(state, '')" in _PAGE_JS
 
     def test_run_limit_counts_only_selected_backup_type(self, dom: _AttrCollector) -> None:
         """Last-N filtering must not count runs of other backup types."""
-        assert "${countAlias}.backup_type = ${sqlString(normalizeBackupType(state.backupType))}" in _COMMON_JS
+        assert "${countAlias}.backup_type = :backup_type" in _COMMON_JS
 
     def test_all_types_choice_produces_empty_sql_clauses(self, dom: _AttrCollector) -> None:
         """An empty selection must retain the existing all-types behavior."""
@@ -499,8 +535,9 @@ class TestRecentRunLimitFiltering:
 
     def test_limit_applies_date_range_to_counted_rows(self, dom: _AttrCollector) -> None:
         """Rows outside the selected date range cannot consume recent positions."""
-        assert "datetime(${countAlias}.run_started_at) >= datetime(${sqlString(state.timeRange.from)})" in _COMMON_JS
-        assert "datetime(${countAlias}.run_started_at) <= datetime(${sqlString(state.timeRange.to)})" in _COMMON_JS
+        assert "datetime(${countAlias}.run_started_at) >= datetime(:from_ts)" in _COMMON_JS
+        assert "datetime(${countAlias}.run_started_at) <= datetime(:to_ts)" in _COMMON_JS
+        assert "function sqlString" not in _COMMON_JS
 
     def test_limit_applies_prereq_and_postreq_filters(self, dom: _AttrCollector) -> None:
         """Excluded hook failures cannot consume recent positions."""

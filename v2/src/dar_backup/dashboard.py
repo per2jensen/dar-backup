@@ -38,11 +38,69 @@ from dar_backup import __about__ as about
 DEFAULT_PORT    = 8001
 DEFAULT_CONFIG  = "~/.config/dar-backup/dar-backup.conf"
 STARTUP_TIMEOUT = 30   # seconds to wait for Datasette to become ready
+
+# Maximum time the browser waits for one dashboard request to Datasette,
+# including JSON transfer and parsing. Raise this when large queries against a
+# SQLite database on slow or networked storage legitimately take longer.
+# Must be a positive integer no greater than the browser timer maximum.
+DASHBOARD_QUERY_TIMEOUT_MS = 15_000
+
+# Datasette's server-side SQL execution limit, in milliseconds. Datasette
+# interrupts SQL work that exceeds this value. For large databases or network
+# filesystems you may raise it, but keep it lower than
+# DASHBOARD_QUERY_TIMEOUT_MS so Datasette can return its structured query-timeout
+# response before the browser aborts the request.
+DATASETTE_SQL_TIME_LIMIT_MS = 1_000
+
 DASHBOARD_PAGES: dict[str, str] = {
     "overview": "dashboard.html",
     "restore-tests": "restore-tests.html",
     "verify-archive": "verify-archive.html",
 }
+
+
+def validate_timeout_settings(
+    query_timeout_ms: int,
+    sql_time_limit_ms: int,
+) -> str | None:
+    """Validate dashboard timeout settings and report a configuration warning.
+
+    Args:
+        query_timeout_ms: Browser request timeout in milliseconds.
+        sql_time_limit_ms: Datasette SQL execution limit in milliseconds.
+
+    Returns:
+        A warning message when the SQL limit is not lower than the browser
+        request timeout, otherwise ``None``.
+
+    Raises:
+        ValueError: If either value is not a positive integer or the browser
+            timeout exceeds the JavaScript timer maximum.
+    """
+    if (
+        isinstance(query_timeout_ms, bool)
+        or not isinstance(query_timeout_ms, int)
+        or query_timeout_ms <= 0
+        or query_timeout_ms > 2_147_483_647
+    ):
+        raise ValueError(
+            "DASHBOARD_QUERY_TIMEOUT_MS must be an integer from 1 through 2147483647"
+        )
+    if (
+        isinstance(sql_time_limit_ms, bool)
+        or not isinstance(sql_time_limit_ms, int)
+        or sql_time_limit_ms <= 0
+    ):
+        raise ValueError("DATASETTE_SQL_TIME_LIMIT_MS must be a positive integer")
+
+    if sql_time_limit_ms >= query_timeout_ms:
+        return (
+            "Warning: DATASETTE_SQL_TIME_LIMIT_MS "
+            f"({sql_time_limit_ms} ms) is not lower than "
+            f"DASHBOARD_QUERY_TIMEOUT_MS ({query_timeout_ms} ms); "
+            "the browser may abort before Datasette can return its query-timeout response."
+        )
+    return None
 
 
 def find_free_port(preferred: int) -> int:
@@ -200,6 +258,17 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    try:
+        timeout_warning = validate_timeout_settings(
+            DASHBOARD_QUERY_TIMEOUT_MS,
+            DATASETTE_SQL_TIME_LIMIT_MS,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if timeout_warning:
+        print(timeout_warning, file=sys.stderr)
+
     # Check datasette is available
     if not check_datasette_installed():
         print(
@@ -270,7 +339,8 @@ def main() -> None:
     datasette_bin = get_datasette_path()
     try:
         ds = subprocess.Popen(  # noqa: S603 — datasette_bin resolved via get_datasette_path(); db_path/html_dir are local paths, not shell input
-            [datasette_bin, db_path, "--cors", "-p", str(port),
+            [datasette_bin, db_path, "-p", str(port),
+             "--setting", "sql_time_limit_ms", str(DATASETTE_SQL_TIME_LIMIT_MS),
              "--static", f"dashboard:{html_dir}"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -299,7 +369,10 @@ def main() -> None:
     ds_base = f"http://127.0.0.1:{port}"
     database_name = os.path.splitext(os.path.basename(db_path))[0]
     dashboard_query = urllib.parse.urlencode(
-        {"datasette": ds_base, "database": database_name}
+        {
+            "database": database_name,
+            "query_timeout_ms": str(DASHBOARD_QUERY_TIMEOUT_MS),
+        }
     )
     dashboard_url = (
         f"{ds_base}/dashboard/{DASHBOARD_PAGES[args.view]}?{dashboard_query}"

@@ -7,7 +7,6 @@ import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +21,7 @@ _VERIFY_HTML = (_DATA_ROOT / "verify-archive.html").read_text(encoding="utf-8")
 _RESTORE_HTML = (_DATA_ROOT / "restore-tests.html").read_text(encoding="utf-8")
 _OVERVIEW_HTML = (_DATA_ROOT / "dashboard.html").read_text(encoding="utf-8")
 _COMMON_JS = (_DATA_ROOT / "dashboard-common.js").read_text(encoding="utf-8")
+_VERIFY_JS = (_DATA_ROOT / "dashboard-verify-archive.js").read_text(encoding="utf-8")
 
 _DOM_STUB = r"""
 globalThis.document = {
@@ -29,85 +29,14 @@ globalThis.document = {
   querySelectorAll() { return []; },
 };
 globalThis.window = {
-  location: { search: '', pathname: '/dashboard/verify-archive.html' },
+  location: {
+    search: '',
+    pathname: '/dashboard/verify-archive.html',
+    origin: 'http://127.0.0.1:8001',
+  },
   history: { replaceState() {} },
 };
 """
-
-
-class _InlineScriptCollector(HTMLParser):
-    """Collect inline script bodies from dashboard HTML."""
-
-    def __init__(self) -> None:
-        """Initialize an empty inline-script collection."""
-        super().__init__(convert_charrefs=False)
-        self.scripts: list[str] = []
-        self._buffer: list[str] = []
-        self._inside_inline_script = False
-
-    def handle_starttag(
-        self,
-        tag: str,
-        attrs: list[tuple[str, str | None]],
-    ) -> None:
-        """Begin buffering an inline script element.
-
-        Args:
-            tag: Parsed HTML tag name.
-            attrs: Parsed attribute name/value pairs.
-
-        Returns:
-            None.
-        """
-        if tag != "script":
-            return
-        attributes = dict(attrs)
-        if "src" in attributes:
-            return
-        self._inside_inline_script = True
-        self._buffer = []
-
-    def handle_data(self, data: str) -> None:
-        """Collect character data from an inline script element.
-
-        Args:
-            data: Script character data.
-
-        Returns:
-            None.
-        """
-        if self._inside_inline_script:
-            self._buffer.append(data)
-
-    def handle_endtag(self, tag: str) -> None:
-        """Finish buffering an inline script element.
-
-        Args:
-            tag: Parsed HTML tag name.
-
-        Returns:
-            None.
-        """
-        if tag != "script" or not self._inside_inline_script:
-            return
-        self.scripts.append("".join(self._buffer))
-        self._buffer = []
-        self._inside_inline_script = False
-
-
-def _inline_scripts(html: str) -> list[str]:
-    """Extract inline script bodies in document order.
-
-    Args:
-        html: Complete HTML document.
-
-    Returns:
-        Inline script bodies, excluding external script elements.
-    """
-    parser = _InlineScriptCollector()
-    parser.feed(html)
-    parser.close()
-    return parser.scripts
 
 
 def _run_node(script: str) -> Any:
@@ -149,7 +78,15 @@ def _run_common_js(body: str) -> Any:
     """
     script = f"""
 const vm = require('vm');
-const context = vm.createContext({{ URLSearchParams, Intl, console }});
+const context = vm.createContext({{
+  URL,
+  URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  Intl,
+  console,
+}});
 const common = {json.dumps(_COMMON_JS)};
 const dom = {json.dumps(_DOM_STUB)};
 vm.runInContext(dom + "\\n" + common + "\\n" + {json.dumps(body)}, context);
@@ -157,28 +94,32 @@ vm.runInContext(dom + "\\n" + common + "\\n" + {json.dumps(body)}, context);
     return _run_node(script)
 
 
-def _run_page_js(body: str, html: str = _VERIFY_HTML) -> Any:
+def _run_page_js(body: str) -> Any:
     """Run shared JavaScript and verify-page functions without initializing DOM.
 
     Args:
         body: JavaScript statements that print JSON.
-        html: Complete dashboard HTML document.
 
     Returns:
         Parsed JSON result.
     """
-    inline_scripts = _inline_scripts(html)
-    if not inline_scripts:
-        raise AssertionError("verify-archive.html has no inline script")
-    inline = "\n".join(inline_scripts).replace(
+    page = _VERIFY_JS.replace(
         "\ninitializeVerifyArchiveDashboard();",
         "",
     )
     script = f"""
 const vm = require('vm');
-const context = vm.createContext({{ URLSearchParams, Intl, console }});
+const context = vm.createContext({{
+  URL,
+  URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  Intl,
+  console,
+}});
 const common = {json.dumps(_COMMON_JS)};
-const page = {json.dumps(inline)};
+const page = {json.dumps(page)};
 const dom = {json.dumps(_DOM_STUB)};
 vm.runInContext(dom + "\\n" + common + "\\n" + page + "\\n" + {json.dumps(body)}, context);
 """
@@ -290,35 +231,29 @@ def test_verify_archive_page_structure_and_navigation() -> None:
     assert 'id="nav-verify-archive"' in _VERIFY_HTML
     assert 'id="filter-max-samples"' in _VERIFY_HTML
     assert "Max restored files / verification" in _VERIFY_HTML
-    assert "tableName: 'verification_runs'" in _VERIFY_HTML
+    assert "tableName: 'verification_runs'" in _VERIFY_JS
+    assert 'src="dashboard-verify-archive.js"' in _VERIFY_HTML
     assert 'id="nav-verify-archive"' in _OVERVIEW_HTML
     assert 'id="nav-verify-archive"' in _RESTORE_HTML
-
-
-def test_inline_scripts_mixed_case_script_returns_body() -> None:
-    """Mixed-case inline script tags must be extracted without regex parsing."""
-    assert _inline_scripts("<SCRIPT>const marker = 42;</SCRIPT>") == [
-        "const marker = 42;",
-    ]
-
-
-def test_run_page_js_external_script_only_raises_assertion() -> None:
-    """A page without inline script must fail before invoking Node."""
-    with pytest.raises(AssertionError, match="no inline script"):
-        _run_page_js("", '<script src="dashboard-common.js"></script>')
 
 
 def test_verification_sql_filters_and_run_limit(tmp_path: Path) -> None:
     """Definition, type, PRE/POST, date, and run-limit filters work."""
     db_path = _create_verification_fixture(tmp_path)
     state_json = json.dumps(_state(definition="def-a", backupType="INCR", runs=2))
-    sql = _run_common_js(
+    query = _run_common_js(
         f"const state = {state_json};"
-        "console.log(JSON.stringify(buildVerificationRunsSql(state, true)));"
+        "console.log(JSON.stringify({"
+        "sql: buildVerificationRunsSql(state, true),"
+        "params: buildSelectionSqlParams(state)"
+        "}));"
     )
     with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
-        rows = [dict(row) for row in conn.execute(sql)]
+        rows = [
+            dict(row)
+            for row in conn.execute(query["sql"], query["params"])
+        ]
     assert [row["run_id"] for row in rows] == ["v-a1", "v-a3"]
     assert rows[0]["samples_total"] == 4
     assert rows[0]["samples_pass"] == 2
@@ -329,15 +264,27 @@ def test_verification_sql_filters_and_run_limit(tmp_path: Path) -> None:
     no_failed_post = json.dumps(_state(runs=None, includePostreq=False))
     filtered = _run_common_js(
         f"const state = {no_failed_pre};"
-        "console.log(JSON.stringify(buildVerificationRunsSql(state, false)));"
+        "console.log(JSON.stringify({"
+        "sql: buildVerificationRunsSql(state, false),"
+        "params: buildSelectionSqlParams(state)"
+        "}));"
     )
     post_filtered = _run_common_js(
         f"const state = {no_failed_post};"
-        "console.log(JSON.stringify(buildVerificationRunsSql(state, false)));"
+        "console.log(JSON.stringify({"
+        "sql: buildVerificationRunsSql(state, false),"
+        "params: buildSelectionSqlParams(state)"
+        "}));"
     )
     with closing(sqlite3.connect(db_path)) as conn:
-        pre_rows = conn.execute(filtered).fetchall()
-        post_rows = conn.execute(post_filtered).fetchall()
+        pre_rows = conn.execute(
+            filtered["sql"],
+            filtered["params"],
+        ).fetchall()
+        post_rows = conn.execute(
+            post_filtered["sql"],
+            post_filtered["params"],
+        ).fetchall()
     assert "v-a3" not in {row[1] for row in pre_rows}
     assert "v-a2" not in {row[1] for row in post_rows}
 
@@ -348,16 +295,31 @@ def test_verification_samples_cap_orders_failures_first(tmp_path: Path) -> None:
     state_json = json.dumps(_state(runs=None))
     capped = _run_common_js(
         f"const state = {state_json};"
-        "console.log(JSON.stringify(buildVerificationSamplesSql(state, 2, true)));"
+        "console.log(JSON.stringify({"
+        "sql: buildVerificationSamplesSql(state, 2, true),"
+        "params: {"
+        "  ...buildSelectionSqlParams(state),"
+        "  ...buildSampleLimitSqlParams(2),"
+        "}"
+        "}));"
     )
     uncapped = _run_common_js(
         f"const state = {state_json};"
-        "console.log(JSON.stringify(buildVerificationSamplesSql(state, null, true)));"
+        "console.log(JSON.stringify({"
+        "sql: buildVerificationSamplesSql(state, null, true),"
+        "params: buildSelectionSqlParams(state)"
+        "}));"
     )
     with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
-        capped_rows = [dict(row) for row in conn.execute(capped)]
-        all_rows = [dict(row) for row in conn.execute(uncapped)]
+        capped_rows = [
+            dict(row)
+            for row in conn.execute(capped["sql"], capped["params"])
+        ]
+        all_rows = [
+            dict(row)
+            for row in conn.execute(uncapped["sql"], uncapped["params"])
+        ]
     a1_capped = [row for row in capped_rows if row["verification_id"] == 1]
     a1_all = [row for row in all_rows if row["verification_id"] == 1]
     assert len(a1_capped) == 2
@@ -414,6 +376,57 @@ console.log(JSON.stringify(buildVerificationBlock(run, [sample], true)));
     assert "<script>" not in result
     assert "<img src=x" not in result
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in result
+
+
+def test_verification_renderers_escape_and_coerce_every_field_category() -> None:
+    """Hostile numeric, status, ID, and text fields remain inert in rendered output."""
+    result = _run_page_js(
+        """
+const hostile = '<img src=x onerror=alert(1)>';
+const run = {
+  id: hostile,
+  backup_definition: '__proto__',
+  archive_name: hostile,
+  archive_type: hostile,
+  archive_path: hostile,
+  started_at: hostile,
+  duration_secs: hostile,
+  status: hostile,
+  prereq_status: hostile,
+  postreq_status: hostile,
+  integrity_passed: hostile,
+  restore_test_passed: hostile,
+  restore_test_files_selected: hostile,
+  restore_test_files_passed: hostile,
+  restore_test_files_failed: hostile,
+  restore_test_files_skipped: hostile,
+  restore_test_slices_total: hostile,
+  restore_test_slices_verified: hostile,
+  restore_test_slices_unavailable: hostile,
+  restore_test_unavailable_slice_numbers: '["<img src=x onerror=alert(2)>"]',
+  restore_test_reason_code: hostile,
+  error_summary: hostile,
+  samples_total: hostile,
+};
+const sample = {
+  verification_id: hostile,
+  file_path: hostile,
+  file_size_bytes: hostile,
+  result: hostile,
+  fail_reason: hostile,
+  fail_detail: hostile,
+  tested_at: hostile,
+};
+console.log(JSON.stringify({
+  block: buildVerificationBlock(run, [sample], true),
+  sections: buildVerificationSections([run], [sample], true),
+}));
+"""
+    )
+    combined = "\n".join(result.values())
+    assert "<img" not in combined
+    assert "<script" not in combined
+    assert "&lt;img src=x onerror=alert(1)&gt;" in combined
 
 
 def test_dashboard_view_constant_includes_verification_page() -> None:

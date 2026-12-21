@@ -22,6 +22,8 @@ class _ScriptCollector(HTMLParser):
         """Initialize an empty script-source list."""
         super().__init__()
         self.sources: list[str] = []
+        self.inline_script_count = 0
+        self.inline_event_handlers: list[str] = []
 
     def handle_starttag(
         self,
@@ -37,12 +39,16 @@ class _ScriptCollector(HTMLParser):
         Returns:
             None.
         """
-        if tag != "script":
-            return
-        attributes = dict(attrs)
-        source = attributes.get("src")
-        if source is not None:
-            self.sources.append(source)
+        if tag == "script":
+            attributes = dict(attrs)
+            source = attributes.get("src")
+            if source is not None:
+                self.sources.append(source)
+            else:
+                self.inline_script_count += 1
+        for name, _value in attrs:
+            if name.lower().startswith("on"):
+                self.inline_event_handlers.append(name)
 
 
 def _load_manifest() -> dict[str, Any]:
@@ -92,18 +98,24 @@ def test_chart_bundles_identify_pinned_version_and_embedded_dependency() -> None
 
 def test_dashboard_uses_only_local_script_and_system_fonts() -> None:
     """Dashboard rendering must not require a CDN or remote font request."""
-    allowed_project_script = "dashboard-common.js"
-    for page in ("dashboard.html", "restore-tests.html", "verify-archive.html"):
+    page_scripts = {
+        "dashboard.html": "dashboard-overview.js",
+        "restore-tests.html": "dashboard-restore-tests.js",
+        "verify-archive.html": "dashboard-verify-archive.js",
+    }
+    for page, page_script in page_scripts.items():
         html = (DATA_ROOT / page).read_text(encoding="utf-8")
         collector = _ScriptCollector()
         collector.feed(html)
-        assert allowed_project_script in collector.sources
+        assert "dashboard-common.js" in collector.sources
+        assert page_script in collector.sources
         assert all(
             not source.startswith(("http://", "https://"))
             for source in collector.sources
         )
         assert set(collector.sources) <= {
-            allowed_project_script,
+            "dashboard-common.js",
+            page_script,
             "vendor/chart.umd.min.js",
         }
         assert "@import url(" not in html
@@ -119,9 +131,42 @@ def test_dashboard_uses_only_local_script_and_system_fonts() -> None:
     assert "IBM Plex" not in css
 
 
+def test_dashboard_pages_enforce_script_csp_without_inline_code() -> None:
+    """Every dashboard page must use same-origin scripts under strict Trusted Types CSP."""
+    for page in ("dashboard.html", "restore-tests.html", "verify-archive.html"):
+        html = (DATA_ROOT / page).read_text(encoding="utf-8")
+        collector = _ScriptCollector()
+        collector.feed(html)
+        assert collector.inline_script_count == 0
+        assert collector.inline_event_handlers == []
+        assert "Content-Security-Policy" in html
+        assert "script-src 'self'" in html
+        assert "trusted-types dar-backup-dashboard" in html
+        assert "require-trusted-types-for 'script'" in html
+
+
 def test_project_javascript_asset_is_local_and_gpl_licensed() -> None:
     """Project-written dashboard JavaScript must carry its own SPDX notice."""
-    common_js = (DATA_ROOT / "dashboard-common.js").read_text(encoding="utf-8")
-    assert "SPDX-License-Identifier: GPL-3.0-or-later" in common_js
-    assert "https://" not in common_js
-    assert "http://" not in common_js
+    project_scripts = (
+        "dashboard-common.js",
+        "dashboard-overview.js",
+        "dashboard-restore-tests.js",
+        "dashboard-verify-archive.js",
+    )
+    for filename in project_scripts:
+        contents = (DATA_ROOT / filename).read_text(encoding="utf-8")
+        assert "SPDX-License-Identifier: GPL-3.0-or-later" in contents
+        assert "https://" not in contents
+        assert "http://" not in contents
+
+
+def test_project_dashboard_scripts_are_packaged_in_the_wheel() -> None:
+    """Hatch must include every project-written dashboard script in wheels."""
+    pyproject = (DATA_ROOT.parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+    for filename in (
+        "dashboard-common.js",
+        "dashboard-overview.js",
+        "dashboard-restore-tests.js",
+        "dashboard-verify-archive.js",
+    ):
+        assert f"src/dar_backup/data/{filename}" in pyproject

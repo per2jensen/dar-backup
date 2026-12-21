@@ -449,8 +449,10 @@ Common flags you might want:
 Open browser automatically
 datasette ~/dar-backup/dar-backup-metrics.db -o
 
-With CORS enabled (same as what dashboard.py uses)
-datasette ~/dar-backup/dar-backup-metrics.db --cors -p 8001
+The bundled dashboard is served by the same Datasette instance, so CORS is not
+needed. Do not add `--cors` for normal use: that flag serves
+`Access-Control-Allow-Origin: *` and lets arbitrary websites read the running
+metrics database.
 
 ---
 

@@ -26,6 +26,10 @@ _OVERVIEW_HTML = (_DATA_ROOT / "dashboard.html").read_text(encoding="utf-8")
 _RESTORE_HTML = (_DATA_ROOT / "restore-tests.html").read_text(encoding="utf-8")
 _COMMON_JS_PATH = _DATA_ROOT / "dashboard-common.js"
 _COMMON_JS = _COMMON_JS_PATH.read_text(encoding="utf-8")
+_OVERVIEW_JS_PATH = _DATA_ROOT / "dashboard-overview.js"
+_OVERVIEW_JS = _OVERVIEW_JS_PATH.read_text(encoding="utf-8")
+_RESTORE_JS_PATH = _DATA_ROOT / "dashboard-restore-tests.js"
+_RESTORE_JS = _RESTORE_JS_PATH.read_text(encoding="utf-8")
 _CSS = (_DATA_ROOT / "dashboard.css").read_text(encoding="utf-8")
 
 _DASHBOARD_DOM_STUB = r"""
@@ -48,7 +52,11 @@ globalThis.document = {
   querySelectorAll() { return []; },
 };
 globalThis.window = {
-  location: { search: '', pathname: '/dashboard/dashboard.html' },
+  location: {
+    search: '',
+    pathname: '/dashboard/dashboard.html',
+    origin: 'http://127.0.0.1:8001',
+  },
   history: { replaceState() {} },
 };
 """
@@ -175,7 +183,14 @@ def _run_common_js(body: str) -> Any:
     """
     script = f"""
 const vm = require('vm');
-const context = vm.createContext({{ URLSearchParams, console }});
+const context = vm.createContext({{
+  URL,
+  URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  console,
+}});
 const source = {json.dumps(_COMMON_JS)};
 vm.runInContext(source + "\\n" + {json.dumps(body)}, context);
 """
@@ -191,13 +206,20 @@ def _run_restore_page_js(body: str) -> Any:
     Returns:
         Parsed JSON result.
     """
-    parser = _parse_page(_RESTORE_HTML)
-    inline = parser.inline_js.replace("\ninitializeRestoreDashboard();", "")
+    page = _RESTORE_JS.replace("\ninitializeRestoreDashboard();", "")
     script = f"""
 const vm = require('vm');
-const context = vm.createContext({{ URLSearchParams, Intl, console }});
+const context = vm.createContext({{
+  URL,
+  URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  Intl,
+  console,
+}});
 const common = {json.dumps(_COMMON_JS)};
-const page = {json.dumps(inline)};
+const page = {json.dumps(page)};
 const dom = {json.dumps(_DASHBOARD_DOM_STUB)};
 vm.runInContext(dom + "\\n" + common + "\\n" + page + "\\n" + {json.dumps(body)}, context);
 """
@@ -213,13 +235,20 @@ def _run_overview_page_js(body: str) -> Any:
     Returns:
         Parsed JSON result.
     """
-    parser = _parse_page(_OVERVIEW_HTML)
-    inline = parser.inline_js.replace("\ninitializeDashboard();", "")
+    page = _OVERVIEW_JS.replace("\ninitializeDashboard();", "")
     script = f"""
 const vm = require('vm');
-const context = vm.createContext({{ URLSearchParams, Intl, console }});
+const context = vm.createContext({{
+  URL,
+  URLSearchParams,
+  AbortController,
+  setTimeout,
+  clearTimeout,
+  Intl,
+  console,
+}});
 const common = {json.dumps(_COMMON_JS)};
-const page = {json.dumps(inline)};
+const page = {json.dumps(page)};
 const dom = {json.dumps(_DASHBOARD_DOM_STUB)};
 vm.runInContext(dom + "\\n" + common + "\\n" + page + "\\n" + {json.dumps(body)}, context);
 """
@@ -325,7 +354,10 @@ class TestRestoreDashboardStructure:
     def test_restore_page_loads_shared_assets(self) -> None:
         """The page uses the shared theme and query/filter JavaScript."""
         parser = _parse_page(_RESTORE_HTML)
-        assert parser.script_sources == ["dashboard-common.js"]
+        assert parser.script_sources == [
+            "dashboard-common.js",
+            "dashboard-restore-tests.js",
+        ]
         assert 'href="dashboard.css"' in _RESTORE_HTML
 
     def test_restore_page_exposes_overview_filter_controls(self) -> None:
@@ -349,49 +381,50 @@ class TestRestoreDashboardStructure:
 
     def test_overview_restore_phase_is_an_accessible_anchor(self) -> None:
         """Every backup row links its RESTORE phase to the focused page."""
-        assert '<a class="phase phase-link" href="${restoreLink.url}"' in _OVERVIEW_HTML
-        assert 'aria-label="${restoreLink.label}"' in _OVERVIEW_HTML
-        assert "DASHBOARD_VIEW_PAGES['restore-tests']" in _OVERVIEW_HTML
-        assert "{ backupId: run.id }" in _OVERVIEW_HTML
+        assert '<a class="phase phase-link" href="${restoreLink.url}"' in _OVERVIEW_JS
+        assert 'aria-label="${restoreLink.label}"' in _OVERVIEW_JS
+        assert "DASHBOARD_VIEW_PAGES['restore-tests']" in _OVERVIEW_JS
+        assert "{ backupId: run.id }" in _OVERVIEW_JS
 
     def test_restore_page_has_navigation_and_focus_actions(self) -> None:
         """Users can return to the overview or clear focused backup mode."""
         parser = _parse_page(_RESTORE_HTML)
         assert {"nav-overview", "nav-restore-tests", "focus-back", "focus-all"} <= set(parser.by_id)
-        assert "buildDashboardUrl(DASHBOARD_VIEW_PAGES.overview, { backupId: null })" in _RESTORE_HTML
+        assert "buildDashboardUrl(DASHBOARD_VIEW_PAGES.overview, { backupId: null })" in _RESTORE_JS
         assert (
             "buildDashboardUrl(DASHBOARD_VIEW_PAGES['restore-tests'], { backupId: null })"
-            in _RESTORE_HTML
+            in _RESTORE_JS
         )
 
     def test_restore_backup_blocks_link_to_focused_overview(self) -> None:
         """Each restore-test backup block links to its exact backup overview."""
-        assert "function backupOverviewLinkForRun(run)" in _RESTORE_HTML
-        assert "buildDashboardUrl(DASHBOARD_VIEW_PAGES.overview, { backupId: run.id })" in _RESTORE_HTML
-        assert 'class="backup-overview-link"' in _RESTORE_HTML
-        assert "Backup overview →" in _RESTORE_HTML
+        assert "function backupOverviewLinkForRun(run)" in _RESTORE_JS
+        assert "buildDashboardUrl(DASHBOARD_VIEW_PAGES.overview, { backupId: run.id })" in _RESTORE_JS
+        assert 'class="backup-overview-link"' in _RESTORE_JS
+        assert "Backup overview →" in _RESTORE_JS
 
     def test_overview_exposes_focused_backup_mode(self) -> None:
         """The overview page has focused-mode navigation, query, and detail UI."""
         parser = _parse_page(_OVERVIEW_HTML)
         assert {"focus-banner", "focus-back", "focus-all", "focused-backup-detail"} <= set(parser.by_id)
-        assert "buildFocusedBackupSql(focus.id)" in _OVERVIEW_HTML
-        assert "renderFocusedBackup(rows[0])" in _OVERVIEW_HTML
-        assert "function buildFocusedBackupDetail(run)" in _OVERVIEW_HTML
-        assert "Failed phase:" in _OVERVIEW_HTML
-        assert "{ backupId: focus.id }" in _OVERVIEW_HTML
-        assert "{ backupId: null }" in _OVERVIEW_HTML
-        assert "keepBackupId: focus.present" in _OVERVIEW_HTML
-        assert "Backup not found or no longer active" in _OVERVIEW_HTML
+        assert "buildFocusedBackupSql(focus.id)" in _OVERVIEW_JS
+        assert "renderFocusedBackup(rows[0])" in _OVERVIEW_JS
+        assert "function buildFocusedBackupDetail(run)" in _OVERVIEW_JS
+        assert "Failed phase:" in _OVERVIEW_JS
+        assert "{ backupId: focus.id }" in _OVERVIEW_JS
+        assert "{ backupId: null }" in _OVERVIEW_JS
+        assert "keepBackupId: focus.present" in _OVERVIEW_JS
+        assert "Backup not found or no longer active" in _OVERVIEW_JS
 
     def test_sample_limit_is_display_only_and_failure_first(self) -> None:
         """SQL ranks failures first while aggregate counts remain complete."""
         assert "ROW_NUMBER() OVER (" in _COMMON_JS
         assert "WHEN 'FAIL' THEN 0" in _COMMON_JS
         assert "WHEN 'SKIP' THEN 1" in _COMMON_JS
-        assert "WHERE sample_rank <= ${requirePositiveInteger(maxSamples, 'Sample limit')}" in _COMMON_JS
-        assert "samples.length < samplesTotal" in _RESTORE_HTML
-        assert "Showing ${samples.length} of ${samplesTotal} recorded samples" in _RESTORE_HTML
+        assert "WHERE sample_rank <= CAST(:sample_limit AS INTEGER)" in _COMMON_JS
+        assert "function buildSampleLimitSqlParams(maxSamples)" in _COMMON_JS
+        assert "samples.length < samplesTotal" in _RESTORE_JS
+        assert "Showing ${samples.length} of ${samplesTotal} recorded samples" in _RESTORE_JS
 
     def test_restore_samples_use_complete_backup_join_key(self) -> None:
         """Samples cannot leak between definitions sharing an invocation ID."""
@@ -408,12 +441,12 @@ class TestRestoreDashboardStructure:
             "Backup not found or no longer active",
             "Per-file restore-test sample rows are unavailable in this database",
         ):
-            assert message in _RESTORE_HTML
+            assert message in _RESTORE_JS
 
     def test_restore_rows_do_not_mislabel_backup_failure_as_restore_failure(self) -> None:
         """Restore rows render only restore outcomes, never the backup status pill."""
-        assert "statusPill(run.status)" not in _RESTORE_HTML
-        assert "restoreResultPill(run.restore_test_passed)" in _RESTORE_HTML
+        assert "statusPill(run.status)" not in _RESTORE_JS
+        assert "restoreResultPill(run.restore_test_passed)" in _RESTORE_JS
         assert "result-pill NOT_RUN\">NOT RUN</span>" in _COMMON_JS
         assert ".result-pill.NOT_RUN" in _CSS
 
@@ -425,16 +458,16 @@ class TestRestoreDashboardStructure:
 
     def test_zero_denominator_rate_displays_na(self) -> None:
         """An empty cohort produces N/A rather than NaN or a division error."""
-        assert "const rate = recordedRuns > 0 ? Math.round(passedRuns * 100 / recordedRuns) : null" in _RESTORE_HTML
-        assert "const rateText = rate == null ? 'N/A' : `${rate}%`" in _RESTORE_HTML
+        assert "const rate = recordedRuns > 0 ? Math.round(passedRuns * 100 / recordedRuns) : null" in _RESTORE_JS
+        assert "const rateText = rate == null ? 'N/A' : `${rate}%`" in _RESTORE_JS
 
     def test_hostile_sample_data_is_escaped(self) -> None:
         """Paths, reasons, and diagnostics are escaped before innerHTML use."""
-        assert "const safePath = escapeHtml(sample.file_path)" in _RESTORE_HTML
-        assert "const safeReason = escapeHtml(sample.fail_reason || '')" in _RESTORE_HTML
-        assert "const safeDetail = escapeHtml(sample.fail_detail || '')" in _RESTORE_HTML
-        assert "${sample.file_path}" not in _RESTORE_HTML
-        assert "${sample.fail_detail}" not in _RESTORE_HTML
+        assert "const safePath = escapeHtml(sample.file_path)" in _RESTORE_JS
+        assert "const safeReason = escapeHtml(sample.fail_reason || '')" in _RESTORE_JS
+        assert "const safeDetail = escapeHtml(sample.fail_detail || '')" in _RESTORE_JS
+        assert "${sample.file_path}" not in _RESTORE_JS
+        assert "${sample.fail_detail}" not in _RESTORE_JS
 
     def test_css_hides_focused_selection_controls_and_styles_links(self) -> None:
         """Hidden controls stay hidden despite flex rules and links are styled."""
@@ -453,20 +486,30 @@ class TestRestoreDashboardSql:
         """The full logical join prevents cross-definition sample duplication."""
         db_path = _create_metrics_fixture(tmp_path)
         state_json = json.dumps(_state(runs=None))
-        sql = _run_common_js(
+        queries = _run_common_js(
             f"const state = {state_json};"
+            "const params = buildSelectionSqlParams(state);"
             "console.log(JSON.stringify({"
-            "runs: buildRestoreRunsSql(state, null, true),"
-            "samples: buildRestoreSamplesSql(state, null, null, true)"
+            "runs: { sql: buildRestoreRunsSql(state, null, true), params },"
+            "samples: { sql: buildRestoreSamplesSql(state, null, null, true), params }"
             "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
             runs = {
                 row["archive_name"]: dict(row)
-                for row in conn.execute(sql["runs"])
+                for row in conn.execute(
+                    queries["runs"]["sql"],
+                    queries["runs"]["params"],
+                )
             }
-            samples = [dict(row) for row in conn.execute(sql["samples"])]
+            samples = [
+                dict(row)
+                for row in conn.execute(
+                    queries["samples"]["sql"],
+                    queries["samples"]["params"],
+                )
+            ]
 
         assert runs["def-a_FULL_2026-01-03"]["samples_total"] == 3
         assert runs["def-a_FULL_2026-01-03"]["samples_fail"] == 1
@@ -488,17 +531,33 @@ class TestRestoreDashboardSql:
         """A cap of two returns FAIL then SKIP while aggregates still total three."""
         db_path = _create_metrics_fixture(tmp_path)
         state_json = json.dumps(_state(definition="def-a", backupType="FULL", runs=3))
-        sql = _run_common_js(
+        queries = _run_common_js(
             f"const state = {state_json};"
+            "const params = buildSelectionSqlParams(state);"
             "console.log(JSON.stringify({"
-            "runs: buildRestoreRunsSql(state, null, true),"
-            "samples: buildRestoreSamplesSql(state, null, 2, true)"
+            "runs: { sql: buildRestoreRunsSql(state, null, true), params },"
+            "samples: {"
+            "  sql: buildRestoreSamplesSql(state, null, 2, true),"
+            "  params: { ...params, ...buildSampleLimitSqlParams(2) },"
+            "}"
             "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            runs = [dict(row) for row in conn.execute(sql["runs"])]
-            samples = [dict(row) for row in conn.execute(sql["samples"])]
+            runs = [
+                dict(row)
+                for row in conn.execute(
+                    queries["runs"]["sql"],
+                    queries["runs"]["params"],
+                )
+            ]
+            samples = [
+                dict(row)
+                for row in conn.execute(
+                    queries["samples"]["sql"],
+                    queries["samples"]["params"],
+                )
+            ]
 
         target = next(row for row in runs if row["archive_name"] == "def-a_FULL_2026-01-03")
         target_samples = [
@@ -517,19 +576,37 @@ class TestRestoreDashboardSql:
     ) -> None:
         """Type and PREREQ filters determine which FULL runs consume limit slots."""
         db_path = _create_metrics_fixture(tmp_path)
-        included_sql = _run_common_js(
+        included_query = _run_common_js(
             f"const state = {json.dumps(_state(definition='def-a', backupType='FULL', runs=2))};"
-            "console.log(JSON.stringify(buildRestoreRunsSql(state, null, true)));"
+            "console.log(JSON.stringify({"
+            "sql: buildRestoreRunsSql(state, null, true),"
+            "params: buildSelectionSqlParams(state)"
+            "}));"
         )
-        excluded_sql = _run_common_js(
+        excluded_query = _run_common_js(
             f"const state = {json.dumps(_state(definition='def-a', backupType='FULL', runs=2, includePrereq=False))};"
-            "console.log(JSON.stringify(buildRestoreRunsSql(state, null, true)));"
+            "console.log(JSON.stringify({"
+            "sql: buildRestoreRunsSql(state, null, true),"
+            "params: buildSelectionSqlParams(state)"
+            "}));"
         )
 
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            included_rows = [dict(row) for row in conn.execute(included_sql)]
-            excluded_rows = [dict(row) for row in conn.execute(excluded_sql)]
+            included_rows = [
+                dict(row)
+                for row in conn.execute(
+                    included_query["sql"],
+                    included_query["params"],
+                )
+            ]
+            excluded_rows = [
+                dict(row)
+                for row in conn.execute(
+                    excluded_query["sql"],
+                    excluded_query["params"],
+                )
+            ]
 
         assert [row["archive_name"] for row in included_rows] == [
             "def-a_FULL_2026-01-03b",
@@ -546,17 +623,30 @@ class TestRestoreDashboardSql:
     ) -> None:
         """Focused mode ignores shared filters and targets one active backup row."""
         db_path = _create_metrics_fixture(tmp_path)
-        sql = _run_common_js(
+        queries = _run_common_js(
             f"const state = {json.dumps(_state(definition='different'))};"
+            "const params = buildSelectionSqlParams(state, 2);"
             "console.log(JSON.stringify({"
-            "runs: buildRestoreRunsSql(state, 2, true),"
-            "samples: buildRestoreSamplesSql(state, 2, null, true)"
+            "runs: { sql: buildRestoreRunsSql(state, 2, true), params },"
+            "samples: { sql: buildRestoreSamplesSql(state, 2, null, true), params }"
             "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            runs = [dict(row) for row in conn.execute(sql["runs"])]
-            samples = [dict(row) for row in conn.execute(sql["samples"])]
+            runs = [
+                dict(row)
+                for row in conn.execute(
+                    queries["runs"]["sql"],
+                    queries["runs"]["params"],
+                )
+            ]
+            samples = [
+                dict(row)
+                for row in conn.execute(
+                    queries["samples"]["sql"],
+                    queries["samples"]["params"],
+                )
+            ]
 
         assert [row["id"] for row in runs] == [2]
         assert [row["archive_name"] for row in runs] == ["def-b_FULL_2026-01-03"]
@@ -568,16 +658,28 @@ class TestRestoreDashboardSql:
     ) -> None:
         """The overview focus query returns one active row and excludes deletion."""
         db_path = _create_metrics_fixture(tmp_path)
-        sqls = _run_common_js(
+        queries = _run_common_js(
             "console.log(JSON.stringify({"
-            "active: buildFocusedBackupSql(2),"
-            "deleted: buildFocusedBackupSql(5)"
+            "active: { sql: buildFocusedBackupSql(2), params: buildFocusedSqlParams(2) },"
+            "deleted: { sql: buildFocusedBackupSql(5), params: buildFocusedSqlParams(5) }"
             "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            active = [dict(row) for row in conn.execute(sqls["active"])]
-            deleted = [dict(row) for row in conn.execute(sqls["deleted"])]
+            active = [
+                dict(row)
+                for row in conn.execute(
+                    queries["active"]["sql"],
+                    queries["active"]["params"],
+                )
+            ]
+            deleted = [
+                dict(row)
+                for row in conn.execute(
+                    queries["deleted"]["sql"],
+                    queries["deleted"]["params"],
+                )
+            ]
 
         assert [row["id"] for row in active] == [2]
         assert active[0]["archive_name"] == "def-b_FULL_2026-01-03"
@@ -594,13 +696,19 @@ class TestRestoreDashboardSql:
             conn.execute("DROP TABLE restore_test_samples")
             conn.commit()
 
-        sql = _run_common_js(
+        query = _run_common_js(
             f"const state = {json.dumps(_state())};"
-            "console.log(JSON.stringify(buildRestoreRunsSql(state, null, false)));"
+            "console.log(JSON.stringify({"
+            "sql: buildRestoreRunsSql(state, null, false),"
+            "params: buildSelectionSqlParams(state)"
+            "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            rows = [dict(row) for row in conn.execute(sql)]
+            rows = [
+                dict(row)
+                for row in conn.execute(query["sql"], query["params"])
+            ]
         assert rows == []
 
         with closing(sqlite3.connect(db_path)) as conn:
@@ -615,7 +723,10 @@ class TestRestoreDashboardSql:
             )
             conn.commit()
             conn.row_factory = sqlite3.Row
-            rows = [dict(row) for row in conn.execute(sql)]
+            rows = [
+                dict(row)
+                for row in conn.execute(query["sql"], query["params"])
+            ]
         assert rows[0]["samples_total"] == 0
         assert rows[0]["restore_test_passed"] is None
 
@@ -623,12 +734,15 @@ class TestRestoreDashboardSql:
         """A valid empty metrics database returns no runs and no error."""
         db_path = tmp_path / "empty.db"
         ensure_metrics_db(str(db_path))
-        sql = _run_common_js(
+        query = _run_common_js(
             f"const state = {json.dumps(_state())};"
-            "console.log(JSON.stringify(buildRestoreRunsSql(state, null, true)));"
+            "console.log(JSON.stringify({"
+            "sql: buildRestoreRunsSql(state, null, true),"
+            "params: buildSelectionSqlParams(state)"
+            "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
-            rows = conn.execute(sql).fetchall()
+            rows = conn.execute(query["sql"], query["params"]).fetchall()
         assert rows == []
 
     def test_restore_runs_sql_selects_accurate_metrics_when_columns_exist(
@@ -654,13 +768,18 @@ class TestRestoreDashboardSql:
                 """
             )
             conn.commit()
-        sql = _run_common_js(
+        query = _run_common_js(
             f"const state = {json.dumps(_state())};"
-            "console.log(JSON.stringify(buildRestoreRunsSql(state, 2, true, true)));"
+            "console.log(JSON.stringify({"
+            "sql: buildRestoreRunsSql(state, 2, true, true),"
+            "params: buildSelectionSqlParams(state, 2)"
+            "}));"
         )
         with closing(sqlite3.connect(db_path)) as conn:
             conn.row_factory = sqlite3.Row
-            row = dict(conn.execute(sql).fetchone())
+            row = dict(
+                conn.execute(query["sql"], query["params"]).fetchone()
+            )
 
         assert row["restore_test_files_selected"] == 3
         assert row["restore_test_files_passed"] == 2
@@ -1016,6 +1135,7 @@ const expectedFrom = new Date(2026, 10, 26, 0, 0, 0, 0).toISOString();
 const expectedTo = new Date(2026, 11, 3, 23, 59, 59, 999).toISOString();
 const state = readDashboardFilterState();
 const sql = buildRestoreRunsSql(state, null, true);
+const params = buildSelectionSqlParams(state);
 
 elements['filter-from'].value = '2026-02-30';
 elements['filter-to'].value = 'not-a-date';
@@ -1035,6 +1155,7 @@ console.log(JSON.stringify({
   from: state.timeRange.from,
   to: state.timeRange.to,
   sql,
+  params,
   invalidRange,
   appliedFrom: elements['filter-from'].value,
   appliedTo: elements['filter-to'].value,
@@ -1043,8 +1164,10 @@ console.log(JSON.stringify({
         )
         assert result["from"] == result["expectedFrom"]
         assert result["to"] == result["expectedTo"]
-        assert f"datetime('{result['expectedFrom']}')" in result["sql"]
-        assert f"datetime('{result['expectedTo']}')" in result["sql"]
+        assert "datetime(:from_ts)" in result["sql"]
+        assert "datetime(:to_ts)" in result["sql"]
+        assert result["params"]["from_ts"] == result["expectedFrom"]
+        assert result["params"]["to_ts"] == result["expectedTo"]
         assert result["invalidRange"] == {"from": None, "to": None}
         assert result["appliedFrom"] == "2026-11-26"
         assert result["appliedTo"] == "2026-12-03"
@@ -1073,9 +1196,14 @@ globalThis.document = {
   },
 };
 globalThis.window = {
-  location: { search: '', pathname: '/dashboard/restore-tests.html' },
+  location: {
+    search: '?query_timeout_ms=22000',
+    pathname: '/dashboard/restore-tests.html',
+    origin: 'http://127.0.0.1:8001',
+  },
   history: { replaceState() {} },
 };
+applyDashboardConnectionParams();
 const focused = buildDashboardUrl('restore-tests.html', { backupId: 42 });
 const overview = buildDashboardUrl('dashboard.html', { backupId: null });
 console.log(JSON.stringify({
@@ -1091,8 +1219,10 @@ console.log(JSON.stringify({
 
         assert focused.path == "restore-tests.html"
         assert overview.path == "dashboard.html"
-        assert focused_query["datasette"] == ["http://127.0.0.1:9000"]
         assert focused_query["database"] == ["custom_metrics"]
+        assert "datasette" not in focused_query
+        assert focused_query["query_timeout_ms"] == ["22000"]
+        assert overview_query["query_timeout_ms"] == ["22000"]
         assert focused_query["definition"] == ["backup's"]
         assert focused_query["type"] == ["FULL"]
         assert focused_query["runs"] == ["4"]
@@ -1171,3 +1301,532 @@ console.log(JSON.stringify({
         assert result["from"] is None
         assert result["includePrereq"] is True
         assert result["maxSamples"] == 5
+
+
+class TestDashboardInputValidation:
+    """Connection, API, and grouping inputs must be validated defensively."""
+
+    def test_connection_parameter_ignores_datasette_url_override(self) -> None:
+        """A crafted datasette query parameter cannot redirect dashboard requests."""
+        result = _run_common_js(
+            """
+const elements = {
+  'ds-url': { value: '' },
+  'ds-db': { value: 'dar-backup-metrics' },
+};
+globalThis.document = {
+  getElementById(id) { return elements[id] || null; },
+};
+globalThis.window = {
+  location: {
+    search: '?datasette=https%3A%2F%2Fattacker.example&database=metrics',
+    pathname: '/dashboard/dashboard.html',
+    origin: 'http://127.0.0.1:8001',
+  },
+  history: { replaceState() {} },
+};
+applyDashboardConnectionParams();
+console.log(JSON.stringify({
+  resolved: dsUrl(),
+  databaseValue: elements['ds-db'].value,
+}));
+"""
+        )
+        assert result["resolved"] == {
+            "base": "http://127.0.0.1:8001",
+            "db": "metrics",
+        }
+        assert result["databaseValue"] == "metrics"
+
+    def test_datasette_url_rejects_unsafe_schemes_credentials_and_queries(self) -> None:
+        """Only clean HTTP(S) endpoints without embedded secrets are accepted."""
+        result = _run_common_js(
+            """
+const values = {
+  javascript: 'javascript:alert(1)',
+  credentials: 'http://user:secret@127.0.0.1:8001',
+  query: 'http://127.0.0.1:8001/?target=other',
+};
+const outcomes = {};
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-db') return { value: 'metrics' };
+    return { value: values[id] || '' };
+  },
+};
+globalThis.window = {
+  location: { origin: 'http://127.0.0.1:8001', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+for (const key of Object.keys(values)) {
+  globalThis.document.getElementById = () => ({ value: key === 'javascript' ? values.javascript : values[key] });
+  try {
+    normalizeDatasetteBase(values[key]);
+    outcomes[key] = 'accepted';
+  } catch (error) {
+    outcomes[key] = error.message;
+  }
+}
+console.log(JSON.stringify(outcomes));
+"""
+        )
+        assert "http or https" in result["javascript"]
+        assert "credentials" in result["credentials"]
+        assert "query string or fragment" in result["query"]
+
+    def test_manual_https_datasette_base_is_validated_and_normalized(self) -> None:
+        """An operator-entered HTTPS base remains supported without URL propagation."""
+        result = _run_common_js(
+            """
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-url') return { value: 'https://metrics.example.test/datasette///' };
+    if (id === 'ds-db') return { value: 'metrics' };
+    return null;
+  },
+};
+globalThis.window = {
+  location: { origin: 'https://dashboard.example.test', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+console.log(JSON.stringify(dsUrl()));
+"""
+        )
+        assert result == {
+            "base": "https://metrics.example.test/datasette",
+            "db": "metrics",
+        }
+
+    def test_database_name_rejects_control_characters(self) -> None:
+        """Database names with control characters cannot reach the request URL."""
+        result = _run_common_js(
+            """
+const valid = normalizeDatabaseName('metrics-2026.db');
+const invalid = normalizeDatabaseName('metrics\\u0000.db');
+const traversal = normalizeDatabaseName('../other');
+console.log(JSON.stringify({ valid, invalid, traversal }));
+"""
+        )
+        assert result == {
+            "valid": "metrics-2026.db",
+            "invalid": "",
+            "traversal": "",
+        }
+
+    def test_query_omits_credentials_and_validates_rows(self) -> None:
+        """Datasette requests omit ambient credentials and validate response rows."""
+        result = _run_common_js(
+            """
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-url') return { value: 'http://127.0.0.1:8001' };
+    if (id === 'ds-db') return { value: 'metrics' };
+    return null;
+  },
+};
+globalThis.window = {
+  location: { origin: 'http://127.0.0.1:8001', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+let captured = {};
+globalThis.fetch = async (url, options) => {
+  captured = {
+    url,
+    credentials: options.credentials,
+    hasSignal: Boolean(options.signal),
+  };
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ rows: [{ value: 1 }] }),
+  };
+};
+(async () => {
+  const definition = "backup's; DROP TABLE backup_runs;";
+  const rows = await query(
+    'SELECT :definition AS value',
+    { definition },
+  );
+  console.log(JSON.stringify({ rows, captured }));
+})();
+"""
+        )
+        assert result["rows"] == [{"value": 1}]
+        assert result["captured"]["credentials"] == "omit"
+        assert result["captured"]["hasSignal"] is True
+        assert result["captured"]["url"].startswith(
+            "http://127.0.0.1:8001/metrics.json?"
+        )
+        query = parse_qs(urlsplit(result["captured"]["url"]).query)
+        assert query["sql"] == ["SELECT :definition AS value"]
+        assert query["definition"] == ["backup's; DROP TABLE backup_runs;"]
+
+    def test_query_rejects_non_object_rows(self) -> None:
+        """Malformed rows fail before reaching HTML or number formatters."""
+        result = _run_common_js(
+            """
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-url') return { value: 'http://127.0.0.1:8001' };
+    if (id === 'ds-db') return { value: 'metrics' };
+    return null;
+  },
+};
+globalThis.window = {
+  location: { origin: 'http://127.0.0.1:8001', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+globalThis.fetch = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ rows: ['<img src=x onerror=alert(1)>'] }),
+});
+(async () => {
+  try {
+    await query('SELECT 1');
+    console.log(JSON.stringify({ accepted: true }));
+  } catch (error) {
+    console.log(JSON.stringify({ accepted: false, message: error.message }));
+  }
+})();
+"""
+        )
+        assert result["accepted"] is False
+        assert "rows must be objects" in result["message"]
+
+    def test_query_parameter_validation_rejects_reserved_and_structured_values(self) -> None:
+        """Reserved names and non-scalar parameter values fail before fetch."""
+        result = _run_common_js(
+            """
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-url') return { value: 'http://127.0.0.1:8001' };
+    if (id === 'ds-db') return { value: 'metrics' };
+    return null;
+  },
+};
+globalThis.window = {
+  location: { origin: 'http://127.0.0.1:8001', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+globalThis.fetch = async () => {
+  throw new Error('fetch must not run for invalid parameters');
+};
+(async () => {
+  const outcomes = {};
+  for (const [name, params] of Object.entries({
+    reserved: { sql: 'SELECT 1' },
+    invalidName: { 'bad-name': 'x' },
+    structured: { value: { nested: true } },
+  })) {
+    try {
+      await query('SELECT :value', params);
+      outcomes[name] = 'accepted';
+    } catch (error) {
+      outcomes[name] = error.message;
+    }
+  }
+  console.log(JSON.stringify(outcomes));
+})();
+"""
+        )
+        assert "Invalid Datasette query parameter name: sql" in result["reserved"]
+        assert "Invalid Datasette query parameter name: bad-name" in result["invalidName"]
+        assert "Invalid Datasette query parameter value for value" in result["structured"]
+
+    def test_sql_builder_binds_definition_instead_of_interpolating_it(self) -> None:
+        """Hostile definition text remains a parameter value, never SQL syntax."""
+        hostile = "backup's; DROP TABLE backup_runs; --"
+        result = _run_common_js(
+            f"""
+const state = {json.dumps(_state(definition=hostile, backupType='FULL', runs=3))};
+console.log(JSON.stringify({{
+  sql: buildRestoreRunsSql(state, null, true),
+  params: buildSelectionSqlParams(state),
+}}));
+"""
+        )
+        assert hostile not in result["sql"]
+        assert "= :definition" in result["sql"]
+        assert ":backup_type" in result["sql"]
+        assert ":run_limit" in result["sql"]
+        assert result["params"] == {
+            "definition": hostile,
+            "backup_type": "FULL",
+            "run_limit": 3,
+        }
+
+    def test_query_times_out_aborted_requests(self) -> None:
+        """A stalled response is aborted and reported with a bounded timeout."""
+        result = _run_common_js(
+            """
+globalThis.document = {
+  getElementById(id) {
+    if (id === 'ds-url') return { value: 'http://127.0.0.1:8001' };
+    if (id === 'ds-db') return { value: 'metrics' };
+    return null;
+  },
+};
+globalThis.window = {
+  location: { origin: 'http://127.0.0.1:8001', search: '', pathname: '/dashboard/dashboard.html' },
+  history: { replaceState() {} },
+};
+globalThis.fetch = (url, options) => new Promise((resolve, reject) => {
+  options.signal.addEventListener('abort', () => {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    reject(error);
+  });
+});
+(async () => {
+  try {
+    await query('SELECT 1', {}, { timeoutMs: 5 });
+    console.log(JSON.stringify({ timedOut: false }));
+  } catch (error) {
+    console.log(JSON.stringify({ timedOut: true, message: error.message }));
+  }
+})();
+"""
+        )
+        assert result["timedOut"] is True
+        assert result["message"] == "Datasette request timed out after 5 ms"
+
+    def test_configured_query_timeout_parameter_drives_requests(self) -> None:
+        """The launcher-provided timeout parameter controls ordinary query calls."""
+        result = _run_common_js(
+            """
+const elements = {
+  'ds-url': { value: '' },
+  'ds-db': { value: 'metrics' },
+};
+globalThis.document = {
+  getElementById(id) { return elements[id] || null; },
+};
+globalThis.window = {
+  location: {
+    origin: 'http://127.0.0.1:8001',
+    search: '?database=metrics&query_timeout_ms=5',
+    pathname: '/dashboard/dashboard.html',
+  },
+  history: { replaceState() {} },
+};
+applyDashboardConnectionParams();
+globalThis.fetch = (url, options) => new Promise((resolve, reject) => {
+  options.signal.addEventListener('abort', () => {
+    const error = new Error('aborted');
+    error.name = 'AbortError';
+    reject(error);
+  });
+});
+(async () => {
+  try {
+    await query('SELECT 1');
+    console.log(JSON.stringify({ timedOut: false }));
+  } catch (error) {
+    console.log(JSON.stringify({
+      timedOut: true,
+      configured: dashboardQueryTimeoutMs(),
+      message: error.message,
+    }));
+  }
+})();
+"""
+        )
+        assert result == {
+            "timedOut": True,
+            "configured": 5,
+            "message": "Datasette request timed out after 5 ms",
+        }
+
+    def test_invalid_query_timeout_parameter_falls_back_to_default(self) -> None:
+        """Malformed timeout values are ignored and never propagated into links."""
+        result = _run_common_js(
+            """
+const elements = {
+  'ds-url': { value: '' },
+  'ds-db': { value: 'metrics' },
+};
+globalThis.document = {
+  getElementById(id) { return elements[id] || null; },
+};
+globalThis.window = {
+  location: {
+    origin: 'http://127.0.0.1:8001',
+    search: '',
+    pathname: '/dashboard/dashboard.html',
+  },
+  history: { replaceState() {} },
+};
+const outcomes = {};
+for (const value of ['0', '-1', 'bogus', '2147483648']) {
+  globalThis.window.location.search = new URLSearchParams({
+    query_timeout_ms: value,
+  }).toString();
+  applyDashboardConnectionParams();
+  outcomes[value] = {
+    timeout: dashboardQueryTimeoutMs(),
+    url: buildDashboardUrl('dashboard.html', { backupId: null }),
+  };
+}
+console.log(JSON.stringify(outcomes));
+"""
+        )
+        for value, outcome in result.items():
+            assert outcome["timeout"] == 15000, value
+            assert "query_timeout_ms" not in outcome["url"], value
+
+    def test_group_rows_by_allows_prototype_property_names(self) -> None:
+        """Definition and ID keys such as __proto__ cannot corrupt grouping."""
+        result = _run_common_js(
+            """
+const rows = [
+  { key: '__proto__', value: 1 },
+  { key: 'constructor', value: 2 },
+  { key: 'toString', value: 3 },
+  { key: '__proto__', value: 4 },
+];
+const grouped = groupRowsBy(rows, row => row.key);
+console.log(JSON.stringify([...grouped.entries()]));
+"""
+        )
+        assert result == [
+            ["__proto__", [{"key": "__proto__", "value": 1}, {"key": "__proto__", "value": 4}]],
+            ["constructor", [{"key": "constructor", "value": 2}]],
+            ["toString", [{"key": "toString", "value": 3}]],
+        ]
+
+    def test_set_trusted_html_uses_the_configured_trusted_types_policy(self) -> None:
+        """Markup assignment must pass through the CSP-approved Trusted Types policy."""
+        result = _run_common_js(
+            """
+let policyName = '';
+let created = false;
+globalThis.trustedTypes = {
+  createPolicy(name, rules) {
+    policyName = name;
+    return {
+      createHTML(value) {
+        created = true;
+        return { trusted: rules.createHTML(value) };
+      },
+    };
+  },
+};
+const element = { innerHTML: null };
+setTrustedHtml(element, '<div class="safe">ok</div>');
+console.log(JSON.stringify({ policyName, created, assignment: element.innerHTML }));
+"""
+        )
+        assert result == {
+            "policyName": "dar-backup-dashboard",
+            "created": True,
+            "assignment": {"trusted": '<div class="safe">ok</div>'},
+        }
+
+    def test_number_helpers_reject_markup_like_values(self) -> None:
+        """Size, count, and inode renderers never echo nonnumeric HTML."""
+        result = _run_common_js(
+            """
+const hostile = '<img src=x onerror=alert(1)>';
+console.log(JSON.stringify({
+  bytes: fmtBytes(hostile),
+  count: fmtCount(hostile),
+  inode: inodeCell(hostile, hostile),
+}));
+"""
+        )
+        assert result["bytes"] == "—"
+        assert result["count"] == "—"
+        assert "<img" not in result["inode"]
+        assert "onerror=" not in result["inode"]
+
+
+class TestDashboardRenderingHardening:
+    """All renderer field categories must remain inert for hostile values."""
+
+    def test_overview_renderers_escape_and_coerce_every_field_category(self) -> None:
+        """Overview summaries and rows do not trust numeric, status, or ID fields."""
+        result = _run_overview_page_js(
+            """
+const hostile = '<img src=x onerror=alert(1)>';
+const run = {
+  id: '<script>alert(2)</script>',
+  backup_definition: '__proto__',
+  backup_type: '<svg onload=alert(3)>',
+  run_started_at: hostile,
+  status: hostile,
+  archive_size_bytes: hostile,
+  duration_secs: hostile,
+  dar_duration_secs: hostile,
+  verify_duration_secs: hostile,
+  par2_duration_secs: hostile,
+  inodes_saved: hostile,
+  inodes_failed: hostile,
+  inodes_not_saved: hostile,
+  inodes_excluded: hostile,
+  error_summary: hostile,
+  failed_phase: hostile,
+  dar_exit_code: hostile,
+  reference_archive_name: hostile,
+  restore_test_passed: hostile,
+};
+console.log(JSON.stringify({
+  summary: buildSummaryCards([run], [run]),
+  details: buildFocusedBackupDetail(run),
+  section: buildDefSection('__proto__', [run]),
+}));
+"""
+        )
+        combined = "\n".join(result.values())
+        assert "<img" not in combined
+        assert "<svg" not in combined
+        assert "<script" not in combined
+        assert "&lt;img src=x onerror=alert(1)&gt;" in combined
+        assert "Total failed inodes" in result["summary"]
+
+    def test_restore_renderers_escape_and_coerce_every_field_category(self) -> None:
+        """Restore rows remain inert when every non-path field contains markup."""
+        result = _run_restore_page_js(
+            """
+const hostile = '<img src=x onerror=alert(1)>';
+const run = {
+  id: hostile,
+  backup_definition: '__proto__',
+  backup_type: hostile,
+  archive_name: hostile,
+  run_started_at: hostile,
+  status: hostile,
+  restore_test_passed: hostile,
+  files_verified: hostile,
+  restore_test_files_selected: hostile,
+  restore_test_files_passed: hostile,
+  restore_test_files_failed: hostile,
+  restore_test_files_skipped: hostile,
+  restore_test_slices_total: hostile,
+  restore_test_slices_verified: hostile,
+  restore_test_slices_unavailable: hostile,
+  restore_test_unavailable_slice_numbers: '["<img src=x onerror=alert(2)>"]',
+  samples_total: hostile,
+  samples_pass: hostile,
+  samples_fail: hostile,
+  samples_skip: hostile,
+};
+const sample = {
+  backup_id: hostile,
+  file_path: hostile,
+  file_size_bytes: hostile,
+  result: hostile,
+  fail_reason: hostile,
+  fail_detail: hostile,
+  tested_at: hostile,
+};
+console.log(JSON.stringify({
+  block: buildBackupRestoreBlock(run, [sample], true),
+  sections: buildRestoreSections([run], [sample], true),
+}));
+"""
+        )
+        combined = "\n".join(result.values())
+        assert "<img" not in combined
+        assert "<script" not in combined
+        assert "&lt;img src=x onerror=alert(1)&gt;" in combined

@@ -4,20 +4,18 @@
 import os
 import socket
 import subprocess
-import sys
-import textwrap
 import urllib.parse
 from pathlib import Path
-from unittest.mock import MagicMock, patch, PropertyMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from dar_backup import __about__ as about
 from dar_backup.dashboard import (
+    DASHBOARD_QUERY_TIMEOUT_MS,
     DASHBOARD_PAGES,
+    DATASETTE_SQL_TIME_LIMIT_MS,
     DEFAULT_CONFIG,
-    DEFAULT_PORT,
-    STARTUP_TIMEOUT,
     check_datasette_installed,
     find_free_port,
     get_dashboard_html_path,
@@ -25,6 +23,7 @@ from dar_backup.dashboard import (
     main,
     resolve_config_file,
     resolve_db_path,
+    validate_timeout_settings,
     wait_for_datasette,
 )
 
@@ -283,6 +282,42 @@ class TestGetDatasettePath:
             assert check_datasette_installed() is False
 
 
+class TestTimeoutSettings:
+    """Timeout constants must be positive and preserve structured error ordering."""
+
+    def test_validate_timeout_settings_defaults_return_no_warning(self) -> None:
+        """Shipped defaults keep Datasette's SQL limit below the browser timeout."""
+        assert validate_timeout_settings(
+            DASHBOARD_QUERY_TIMEOUT_MS,
+            DATASETTE_SQL_TIME_LIMIT_MS,
+        ) is None
+
+    @pytest.mark.parametrize("value", [0, -1, True, 2_147_483_648])
+    def test_validate_timeout_settings_invalid_browser_timeout_raises(
+        self,
+        value: object,
+    ) -> None:
+        """Non-positive or non-integer browser limits are rejected."""
+        with pytest.raises(ValueError, match="DASHBOARD_QUERY_TIMEOUT_MS"):
+            validate_timeout_settings(value, 1000)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("value", [0, -1, False])
+    def test_validate_timeout_settings_invalid_sql_limit_raises(
+        self,
+        value: object,
+    ) -> None:
+        """Non-positive or non-integer Datasette limits are rejected."""
+        with pytest.raises(ValueError, match="DATASETTE_SQL_TIME_LIMIT_MS"):
+            validate_timeout_settings(15000, value)  # type: ignore[arg-type]
+
+    def test_validate_timeout_settings_equal_or_higher_sql_limit_warns(self) -> None:
+        """The browser may abort before a Datasette response if limits overlap."""
+        warning = validate_timeout_settings(15000, 15000)
+        assert warning is not None
+        assert "not lower than" in warning
+        assert "browser may abort" in warning
+
+
 # ---------------------------------------------------------------------------
 # main()
 # ---------------------------------------------------------------------------
@@ -313,6 +348,21 @@ class TestMain:
              pytest.raises(SystemExit) as exc_info:
             main()
         assert exc_info.value.code == 1
+
+    def test_main_rejects_invalid_timeout_settings_before_dependency_check(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Edited timeout constants fail closed before starting Datasette."""
+        with patch("dar_backup.dashboard.DASHBOARD_QUERY_TIMEOUT_MS", 0), \
+             patch("dar_backup.dashboard.check_datasette_installed") as mock_check, \
+             patch("sys.argv", ["dar-backup-dashboard"]), \
+             pytest.raises(SystemExit) as exc_info:
+            main()
+
+        assert exc_info.value.code == 1
+        assert "DASHBOARD_QUERY_TIMEOUT_MS" in capsys.readouterr().err
+        mock_check.assert_not_called()
 
     def test_main_exits_when_db_path_empty(self, tmp_path: pytest.TempPathFactory) -> None:
         """Exits with code 1 when no db path can be resolved."""
@@ -364,7 +414,7 @@ class TestMain:
         assert exc_info.value.code == 1
 
     def test_main_starts_datasette_and_opens_browser(self, tmp_path: pytest.TempPathFactory) -> None:
-        """Happy path: Datasette starts, browser opens, then KeyboardInterrupt exits cleanly."""
+        """Happy path keeps Datasette same-origin without opening cross-origin access."""
         db_file = tmp_path / "metrics.db"
         db_file.touch()
 
@@ -378,7 +428,7 @@ class TestMain:
              patch("dar_backup.dashboard.get_dashboard_html_path", return_value=str(tmp_path / "dashboard.html")), \
              patch("dar_backup.dashboard.find_free_port", return_value=8001), \
              patch("dar_backup.dashboard.get_datasette_path", return_value="/usr/bin/datasette"), \
-             patch("dar_backup.dashboard.subprocess.Popen", return_value=mock_proc), \
+             patch("dar_backup.dashboard.subprocess.Popen", return_value=mock_proc) as mock_popen, \
              patch("dar_backup.dashboard.wait_for_datasette", return_value=True), \
              patch("webbrowser.open") as mock_browser, \
              patch("sys.argv", ["dar-backup-dashboard"]), \
@@ -391,8 +441,17 @@ class TestMain:
         dashboard_url = mock_browser.call_args.args[0]
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(dashboard_url).query)
         assert urllib.parse.urlsplit(dashboard_url).path == "/dashboard/dashboard.html"
-        assert query["datasette"] == ["http://127.0.0.1:8001"]
         assert query["database"] == ["metrics"]
+        assert query["query_timeout_ms"] == [str(DASHBOARD_QUERY_TIMEOUT_MS)]
+        assert "datasette" not in query
+        popen_command = mock_popen.call_args.args[0]
+        assert "--cors" not in popen_command
+        setting_index = popen_command.index("--setting")
+        assert popen_command[setting_index:setting_index + 3] == [
+            "--setting",
+            "sql_time_limit_ms",
+            str(DATASETTE_SQL_TIME_LIMIT_MS),
+        ]
         mock_proc.terminate.assert_called_once()
 
     def test_main_restore_tests_view_opens_restore_page(
@@ -428,8 +487,9 @@ class TestMain:
         parsed = urllib.parse.urlsplit(dashboard_url)
         query = urllib.parse.parse_qs(parsed.query)
         assert parsed.path == "/dashboard/restore-tests.html"
-        assert query["datasette"] == ["http://127.0.0.1:8001"]
         assert query["database"] == ["metrics"]
+        assert query["query_timeout_ms"] == [str(DASHBOARD_QUERY_TIMEOUT_MS)]
+        assert "datasette" not in query
 
     def test_main_invalid_view_exits_before_startup_checks(self) -> None:
         """An unsupported --view value is rejected by argparse."""
@@ -529,7 +589,9 @@ class TestMain:
         mock_browser.assert_not_called()
         output = capsys.readouterr().out
         assert "/dashboard/restore-tests.html?" in output
-        assert "datasette=http%3A%2F%2F127.0.0.1%3A8001" in output
+        assert "database=metrics" in output
+        assert f"query_timeout_ms={DASHBOARD_QUERY_TIMEOUT_MS}" in output
+        assert "datasette=" not in output
 
     def test_main_port_fallback_prints_message(self, tmp_path: pytest.TempPathFactory) -> None:
         """When find_free_port returns a different port, an info message is printed."""

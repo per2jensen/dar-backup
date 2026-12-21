@@ -6,6 +6,7 @@ High-level release summary. For detailed per-release notes see [v2/Changelog.md]
 ## v2-1.1.13 - 2026-12-22
 
 - [BUGFIX] test-restores when selecting files from slices
+- Dashboard hardening
 - New dashboard views: `Restore tests` and `Archive verifications`
 - New tool `archive-verification`, run a verification on any archive anywhere and restore some files
 

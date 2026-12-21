@@ -714,4 +714,4 @@ Starts Datasette without launching a browser and prints the dashboard URL to sta
 
 #### `--view <view>`
 
-Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard; `verify-archive` opens the standalone archive-verification history. The Datasette URL, database selection, port, and headless behaviour are otherwise unchanged.
+Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard; `verify-archive` opens the standalone archive-verification history. The selected database, port, and headless behaviour are otherwise unchanged.

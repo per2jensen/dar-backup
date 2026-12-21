@@ -2,12 +2,19 @@
 
 const DASHBOARD_DEFAULT_RUNS = 3;
 const DASHBOARD_DEFAULT_MAX_SAMPLES = 5;
+// Fallback used only when a page is opened without the launcher-provided
+// query_timeout_ms parameter. Edit DASHBOARD_QUERY_TIMEOUT_MS in dashboard.py.
+const DASHBOARD_DEFAULT_QUERY_TIMEOUT_MS = 15000;
+const DASHBOARD_MAX_QUERY_TIMEOUT_MS = 2147483647;
+const TRUSTED_HTML_POLICY_NAME = 'dar-backup-dashboard';
 const DASHBOARD_VIEW_PAGES = Object.freeze({
   overview: 'dashboard.html',
   'restore-tests': 'restore-tests.html',
   'verify-archive': 'verify-archive.html',
 });
 const BACKUP_TYPES = Object.freeze(['FULL', 'DIFF', 'INCR']);
+let _trustedHtmlPolicy = null;
+let _dashboardQueryTimeoutMs = null;
 
 class DatasetteQueryError extends Error {
   constructor(message, status) {
@@ -19,53 +26,207 @@ class DatasetteQueryError extends Error {
 
 /* ── query and formatting helpers ───────────────────────────────── */
 
+function currentPageOrigin() {
+  const location = globalThis.window?.location;
+  if (location && typeof location.origin === 'string' && location.origin) {
+    return location.origin;
+  }
+  if (location && location.protocol && location.host) {
+    return `${location.protocol}//${location.host}`;
+  }
+  throw new Error('Cannot determine the dashboard origin');
+}
+
+function normalizeDatasetteBase(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return currentPageOrigin();
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (error) {
+    try {
+      parsed = new URL(raw, currentPageOrigin());
+    } catch (fallbackError) {
+      throw new Error(
+        `Invalid Datasette URL: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+        { cause: error },
+      );
+    }
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Datasette URL must use http or https');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Datasette URL must not contain credentials');
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('Datasette URL must not contain a query string or fragment');
+  }
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${path}`;
+}
+
+function normalizeDatabaseName(value) {
+  const name = String(value ?? '').trim();
+  if (
+    !name
+    || name.length > 255
+    || /[\u0000-\u001f\u007f/\\]/.test(name)
+  ) {
+    return '';
+  }
+  return name;
+}
+
 function dsUrl() {
-  const base = document.getElementById('ds-url').value.trim().replace(/\/$/, '');
-  const db = document.getElementById('ds-db').value.trim();
+  const base = normalizeDatasetteBase(document.getElementById('ds-url')?.value || '');
+  const db = normalizeDatabaseName(document.getElementById('ds-db')?.value || '');
+  if (!db) {
+    throw new Error('A valid Datasette database name is required');
+  }
   return { base, db };
 }
 
-async function query(sql) {
-  const { base, db } = dsUrl();
-  if (!base || !db) {
-    throw new Error('Datasette URL and database name are required');
+function validateQueryParams(params) {
+  if (params == null) return {};
+  if (typeof params !== 'object' || Array.isArray(params)) {
+    throw new Error('Datasette query parameters must be an object');
   }
-  const url = `${base}/${encodeURIComponent(db)}.json?sql=${encodeURIComponent(sql)}&_shape=objects`;
-  const response = await fetch(url);
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const text = await response.text();
-      try {
-        const parsed = JSON.parse(text);
-        detail = parsed.error || parsed.errors?.join('; ') || text;
-      } catch (_) {
-        detail = text;
-      }
-    } catch (readError) {
-      console.warn('Could not read Datasette error response', readError);
+  const normalized = {};
+  for (const [name, rawValue] of Object.entries(params)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || name.startsWith('_') || name === 'sql') {
+      throw new Error(`Invalid Datasette query parameter name: ${name}`);
     }
-    const suffix = detail ? `: ${String(detail).slice(0, 300)}` : '';
-    throw new DatasetteQueryError(`HTTP ${response.status} from Datasette${suffix}`, response.status);
+    if (
+      rawValue != null
+      && !['string', 'number', 'boolean'].includes(typeof rawValue)
+    ) {
+      throw new Error(`Invalid Datasette query parameter value for ${name}`);
+    }
+    if (rawValue != null) normalized[name] = String(rawValue);
   }
-  const payload = await response.json();
-  return payload.rows || payload;
+  return normalized;
+}
+
+async function query(sql, params = {}, options = {}) {
+  if (typeof sql !== 'string' || !sql.trim()) {
+    throw new Error('Datasette SQL query must be a non-empty string');
+  }
+  const normalizedParams = validateQueryParams(params);
+  const { base, db } = dsUrl();
+  const timeoutMs = options.timeoutMs ?? dashboardQueryTimeoutMs();
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('Datasette query timeout must be a positive number');
+  }
+
+  const url = new URL(`${encodeURIComponent(db)}.json`, `${base}/`);
+  url.searchParams.set('sql', sql);
+  url.searchParams.set('_shape', 'objects');
+  for (const [name, value] of Object.entries(normalizedParams)) {
+    url.searchParams.set(name, value);
+  }
+
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller && typeof setTimeout === 'function'
+    ? setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+
+  let response;
+  try {
+    const requestOptions = { credentials: 'omit' };
+    if (controller) requestOptions.signal = controller.signal;
+    response = await fetch(url.toString(), requestOptions);
+
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const text = await response.text();
+        try {
+          const parsed = JSON.parse(text);
+          detail = parsed.error || parsed.errors?.join('; ') || text;
+        } catch (parseError) {
+          console.warn('Could not parse Datasette error JSON', parseError);
+          detail = text;
+        }
+      } catch (readError) {
+        console.warn('Could not read Datasette error response', readError);
+        if (controller?.signal.aborted) {
+          throw new DatasetteQueryError(
+            `Datasette request timed out after ${timeoutMs} ms`,
+            0,
+          );
+        }
+      }
+      const suffix = detail ? `: ${String(detail).slice(0, 300)}` : '';
+      throw new DatasetteQueryError(`HTTP ${response.status} from Datasette${suffix}`, response.status);
+    }
+
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      if (controller?.signal.aborted) {
+        throw new DatasetteQueryError(
+          `Datasette request timed out after ${timeoutMs} ms`,
+          0,
+        );
+      }
+      throw new DatasetteQueryError(
+        `Datasette returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+        response.status,
+      );
+    }
+    const rows = Array.isArray(payload) ? payload : payload?.rows;
+    if (!Array.isArray(rows)) {
+      throw new DatasetteQueryError('Datasette response does not contain a rows array', response.status);
+    }
+    if (rows.some((row) => row === null || typeof row !== 'object' || Array.isArray(row))) {
+      throw new DatasetteQueryError('Datasette response rows must be objects', response.status);
+    }
+    return rows;
+  } catch (error) {
+    if (error instanceof DatasetteQueryError) throw error;
+    if (controller?.signal.aborted) {
+      throw new DatasetteQueryError(`Datasette request timed out after ${timeoutMs} ms`, 0);
+    }
+    throw error;
+  } finally {
+    if (timer != null) clearTimeout(timer);
+  }
+}
+
+function finiteNonNegativeNumber(value) {
+  if (value == null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function numberValue(value) {
+  return finiteNonNegativeNumber(value) ?? 0;
+}
+
+function fmtCount(value) {
+  const count = finiteNonNegativeNumber(value);
+  return count == null ? '—' : count.toLocaleString();
 }
 
 function fmtBytes(value) {
-  if (value == null) return '—';
-  if (value >= 1e9) return (value / 1e9).toFixed(1) + ' GB';
-  if (value >= 1e6) return (value / 1e6).toFixed(1) + ' MB';
-  if (value >= 1e3) return (value / 1e3).toFixed(0) + ' KB';
-  return value + ' B';
+  const bytes = finiteNonNegativeNumber(value);
+  if (bytes == null) return '—';
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + ' GB';
+  if (bytes >= 1e6) return (bytes / 1e6).toFixed(1) + ' MB';
+  if (bytes >= 1e3) return (bytes / 1e3).toFixed(0) + ' KB';
+  return bytes + ' B';
 }
 
 function fmtDuration(secs) {
-  if (secs == null) return '—';
-  secs = Math.round(secs);
-  if (secs < 60) return secs + 's';
-  const minutes = Math.floor(secs / 60);
-  const seconds = secs % 60;
+  const parsed = finiteNonNegativeNumber(secs);
+  if (parsed == null) return '—';
+  const rounded = Math.round(parsed);
+  if (rounded < 60) return rounded + 's';
+  const minutes = Math.floor(rounded / 60);
+  const seconds = rounded % 60;
   if (minutes < 60) return `${minutes}m ${seconds.toString().padStart(2, '0')}s`;
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
@@ -97,31 +258,111 @@ function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, char => chars[char]);
 }
 
+function toTrustedHtml(value) {
+  const html = String(value ?? '');
+  if (
+    globalThis.trustedTypes
+    && typeof globalThis.trustedTypes.createPolicy === 'function'
+  ) {
+    if (_trustedHtmlPolicy == null) {
+      _trustedHtmlPolicy = globalThis.trustedTypes.createPolicy(
+        TRUSTED_HTML_POLICY_NAME,
+        { createHTML: input => String(input) },
+      );
+    }
+    return _trustedHtmlPolicy.createHTML(html);
+  }
+  return html;
+}
+
+function setTrustedHtml(element, html) {
+  if (!element || typeof element !== 'object') {
+    throw new TypeError('A dashboard HTML destination element is required');
+  }
+  element.innerHTML = toTrustedHtml(html);
+}
+
+function showDashboardError(elementId, title, error, hint) {
+  const element = document.getElementById(elementId);
+  if (!element) return;
+
+  const heading = document.createElement('strong');
+  heading.textContent = title;
+  const detail = document.createElement('div');
+  detail.textContent = error instanceof Error ? error.message : String(error);
+  const guidance = document.createElement('div');
+  guidance.textContent = hint;
+
+  element.replaceChildren(heading, detail, guidance);
+}
+
+function parseSliceNumbers(value) {
+  if (typeof value !== 'string' || value.length > 10000) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(item => Number.isSafeInteger(item) && item >= 0);
+  } catch (error) {
+    console.warn('Could not parse unavailable slice numbers', error);
+    return [];
+  }
+}
+
+function groupRowsBy(rows, keySelector) {
+  if (!Array.isArray(rows) || typeof keySelector !== 'function') {
+    throw new TypeError('groupRowsBy requires an array and a key selector');
+  }
+  const grouped = new Map();
+  for (const row of rows) {
+    const key = String(keySelector(row) ?? '');
+    const bucket = grouped.get(key);
+    if (bucket) {
+      bucket.push(row);
+    } else {
+      grouped.set(key, [row]);
+    }
+  }
+  return grouped;
+}
+
+function normalizeStatus(status) {
+  return ['SUCCESS', 'WARNING', 'SKIPPED', 'FAILURE'].includes(status)
+    ? status
+    : 'UNKNOWN';
+}
+
 function chk(val, naVal) {
-  if (val == null) return `<span class="chk skip" title="n/a">${naVal || '—'}</span>`;
+  if (val == null) {
+    return `<span class="chk skip" title="n/a">${escapeHtml(naVal || '—')}</span>`;
+  }
   return val
     ? `<span class="chk pass" title="passed">✓</span>`
     : `<span class="chk fail" title="failed">✗</span>`;
 }
 
 function inodeCell(saved, failed) {
-  const savedValue = saved ?? '—';
-  const failedValue = failed ?? 0;
-  const cls = failedValue === 0 ? 'none' : failedValue <= 5 ? 'some' : 'many';
-  const failStr = failedValue === 0
-    ? `<span class="inode-failed none">0 failed</span>`
-    : `<span class="inode-failed ${cls}" title="${failedValue} inode(s) failed to be saved">${failedValue} failed</span>`;
+  const savedNumber = finiteNonNegativeNumber(saved);
+  const failedNumber = failed == null ? 0 : finiteNonNegativeNumber(failed);
+  const savedText = savedNumber == null ? '— saved' : `${savedNumber.toLocaleString()} saved`;
+  let failStr;
+  if (failedNumber == null) {
+    failStr = '<span class="inode-failed none">— failed</span>';
+  } else if (failedNumber === 0) {
+    failStr = '<span class="inode-failed none">0 failed</span>';
+  } else {
+    const cls = failedNumber <= 5 ? 'some' : 'many';
+    const failedText = failedNumber.toLocaleString();
+    failStr = `<span class="inode-failed ${cls}" title="${failedText} inode(s) failed to be saved">${failedText} failed</span>`;
+  }
   return `<div class="inode-cell">
-    <span class="inode-saved">${savedValue.toLocaleString()} saved</span>
+    <span class="inode-saved">${savedText}</span>
     <span class="inode-sep">/</span>
     ${failStr}
   </div>`;
 }
 
 function statusPill(status) {
-  const normalized = ['SUCCESS', 'WARNING', 'SKIPPED', 'FAILURE'].includes(status)
-    ? status
-    : 'UNKNOWN';
+  const normalized = normalizeStatus(status);
   const safeStatus = escapeHtml(normalized);
   const dot = normalized === 'UNKNOWN' ? '' : `<span class="dot ${safeStatus}"></span>`;
   return `<span class="status-pill ${safeStatus}">${dot}${safeStatus}</span>`;
@@ -156,6 +397,18 @@ function parsePositiveInteger(value) {
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 1) return null;
   return parsed;
+}
+
+function parseQueryTimeoutMs(value) {
+  const parsed = parsePositiveInteger(value);
+  if (parsed == null || parsed > DASHBOARD_MAX_QUERY_TIMEOUT_MS) {
+    return null;
+  }
+  return parsed;
+}
+
+function dashboardQueryTimeoutMs() {
+  return _dashboardQueryTimeoutMs ?? DASHBOARD_DEFAULT_QUERY_TIMEOUT_MS;
 }
 
 function requirePositiveInteger(value, label) {
@@ -265,8 +518,37 @@ function readDashboardFilterState() {
 
 /* ── SQL filter builders ────────────────────────────────────────── */
 
-function sqlString(value) {
-  return `'${String(value).replace(/'/g, "''")}'`;
+function buildFilterSqlParams(state) {
+  const params = {};
+  if (state.definition) params.definition = String(state.definition);
+  if (state.backupType) params.backup_type = normalizeBackupType(state.backupType);
+  if (state.timeRange.from) params.from_ts = String(state.timeRange.from);
+  if (state.timeRange.to) params.to_ts = String(state.timeRange.to);
+  return params;
+}
+
+function buildRunLimitSqlParams(state) {
+  if (state.runs == null) return {};
+  return { run_limit: requirePositiveInteger(state.runs, 'Run limit') };
+}
+
+function buildFocusedSqlParams(focusedBackupId) {
+  return { backup_id: requirePositiveInteger(focusedBackupId, 'Backup ID') };
+}
+
+function buildSelectionSqlParams(state, focusedBackupId = null) {
+  if (focusedBackupId != null) {
+    return buildFocusedSqlParams(focusedBackupId);
+  }
+  return {
+    ...buildFilterSqlParams(state),
+    ...buildRunLimitSqlParams(state),
+  };
+}
+
+function buildSampleLimitSqlParams(maxSamples) {
+  if (maxSamples == null) return {};
+  return { sample_limit: requirePositiveInteger(maxSamples, 'Sample limit') };
 }
 
 function _qualified(alias, column) {
@@ -277,16 +559,16 @@ function buildBackupFilterPredicates(state, alias = '') {
   const col = column => _qualified(alias, column);
   const clauses = [`${col('archive_deleted_at')} IS NULL`];
   if (state.definition) {
-    clauses.push(`${col('backup_definition')} = ${sqlString(state.definition)}`);
+    clauses.push(`${col('backup_definition')} = :definition`);
   }
   if (state.backupType) {
-    clauses.push(`${col('backup_type')} = ${sqlString(normalizeBackupType(state.backupType))}`);
+    clauses.push(`${col('backup_type')} = :backup_type`);
   }
   if (state.timeRange.from) {
-    clauses.push(`datetime(${col('run_started_at')}) >= datetime(${sqlString(state.timeRange.from)})`);
+    clauses.push(`datetime(${col('run_started_at')}) >= datetime(:from_ts)`);
   }
   if (state.timeRange.to) {
-    clauses.push(`datetime(${col('run_started_at')}) <= datetime(${sqlString(state.timeRange.to)})`);
+    clauses.push(`datetime(${col('run_started_at')}) <= datetime(:to_ts)`);
   }
   if (!state.includePrereq) {
     clauses.push(`(${col('prereq_status')} IS NULL OR ${col('prereq_status')} = 'SUCCESS')`);
@@ -299,19 +581,19 @@ function buildBackupFilterPredicates(state, alias = '') {
 
 function buildRunLimitClause(state, baseAlias = 'b', countAlias = 'b2') {
   if (state.runs == null) return '';
-  const runLimit = requirePositiveInteger(state.runs, 'Run limit');
+  requirePositiveInteger(state.runs, 'Run limit');
   const clauses = [
     `${countAlias}.backup_definition = ${baseAlias}.backup_definition`,
     `${countAlias}.archive_deleted_at IS NULL`,
   ];
   if (state.backupType) {
-    clauses.push(`${countAlias}.backup_type = ${sqlString(normalizeBackupType(state.backupType))}`);
+    clauses.push(`${countAlias}.backup_type = :backup_type`);
   }
   if (state.timeRange.from) {
-    clauses.push(`datetime(${countAlias}.run_started_at) >= datetime(${sqlString(state.timeRange.from)})`);
+    clauses.push(`datetime(${countAlias}.run_started_at) >= datetime(:from_ts)`);
   }
   if (state.timeRange.to) {
-    clauses.push(`datetime(${countAlias}.run_started_at) <= datetime(${sqlString(state.timeRange.to)})`);
+    clauses.push(`datetime(${countAlias}.run_started_at) <= datetime(:to_ts)`);
   }
   if (!state.includePrereq) {
     clauses.push(`(${countAlias}.prereq_status IS NULL OR ${countAlias}.prereq_status = 'SUCCESS')`);
@@ -323,15 +605,15 @@ function buildRunLimitClause(state, baseAlias = 'b', countAlias = 'b2') {
     `(${countAlias}.run_started_at > ${baseAlias}.run_started_at OR ` +
     `(${countAlias}.run_started_at = ${baseAlias}.run_started_at AND ${countAlias}.id > ${baseAlias}.id))`
   );
-  return `(SELECT COUNT(*) FROM backup_runs ${countAlias} WHERE ${clauses.join(' AND ')}) < ${runLimit}`;
+  return `(SELECT COUNT(*) FROM backup_runs ${countAlias} WHERE ${clauses.join(' AND ')}) < CAST(:run_limit AS INTEGER)`;
 }
 
 function buildSelectedRunsCte(state, focusedBackupId = null) {
   const clauses = [];
   if (focusedBackupId != null) {
-    const backupId = requirePositiveInteger(focusedBackupId, 'Backup ID');
+    requirePositiveInteger(focusedBackupId, 'Backup ID');
     clauses.push('b.archive_deleted_at IS NULL');
-    clauses.push(`b.id = ${backupId}`);
+    clauses.push('b.id = CAST(:backup_id AS INTEGER)');
   } else {
     const limitClause = buildRunLimitClause(state, 'b', 'b2');
     if (limitClause) clauses.push(limitClause);
@@ -344,11 +626,11 @@ function buildSelectedRunsCte(state, focusedBackupId = null) {
 }
 
 function buildFocusedBackupSql(focusedBackupId) {
-  const backupId = requirePositiveInteger(focusedBackupId, 'Backup ID');
+  requirePositiveInteger(focusedBackupId, 'Backup ID');
   return `SELECT b.*
           FROM backup_runs b
           WHERE b.archive_deleted_at IS NULL
-            AND b.id = ${backupId}`;
+            AND b.id = CAST(:backup_id AS INTEGER)`;
 }
 
 function buildRestoreRunsSql(state, focusedBackupId, hasSamples, hasRestoreMetrics = false) {
@@ -404,7 +686,10 @@ function buildRestoreSamplesSql(state, focusedBackupId, maxSamples, hasFailReaso
     : '';
   const limitClause = maxSamples == null
     ? ''
-    : `WHERE sample_rank <= ${requirePositiveInteger(maxSamples, 'Sample limit')}`;
+    : `WHERE sample_rank <= CAST(:sample_limit AS INTEGER)`;
+  if (maxSamples != null) {
+    requirePositiveInteger(maxSamples, 'Sample limit');
+  }
 
   return `WITH selected_runs AS (
     ${selectedRuns}
@@ -445,16 +730,16 @@ function buildVerificationFilterPredicates(state, alias = '') {
   const col = column => _qualified(alias, column);
   const clauses = [];
   if (state.definition) {
-    clauses.push(`${col('backup_definition')} = ${sqlString(state.definition)}`);
+    clauses.push(`${col('backup_definition')} = :definition`);
   }
   if (state.backupType) {
-    clauses.push(`${col('archive_type')} = ${sqlString(normalizeBackupType(state.backupType))}`);
+    clauses.push(`${col('archive_type')} = :backup_type`);
   }
   if (state.timeRange.from) {
-    clauses.push(`datetime(${col('started_at')}) >= datetime(${sqlString(state.timeRange.from)})`);
+    clauses.push(`datetime(${col('started_at')}) >= datetime(:from_ts)`);
   }
   if (state.timeRange.to) {
-    clauses.push(`datetime(${col('started_at')}) <= datetime(${sqlString(state.timeRange.to)})`);
+    clauses.push(`datetime(${col('started_at')}) <= datetime(:to_ts)`);
   }
   if (!state.includePrereq) {
     clauses.push(`(${col('prereq_status')} IS NULL OR ${col('prereq_status')} = 'SUCCESS')`);
@@ -467,18 +752,18 @@ function buildVerificationFilterPredicates(state, alias = '') {
 
 function buildVerificationRunLimitClause(state, baseAlias = 'v', countAlias = 'v2') {
   if (state.runs == null) return '';
-  const runLimit = requirePositiveInteger(state.runs, 'Run limit');
+  requirePositiveInteger(state.runs, 'Run limit');
   const clauses = [
     `${countAlias}.backup_definition = ${baseAlias}.backup_definition`,
   ];
   if (state.backupType) {
-    clauses.push(`${countAlias}.archive_type = ${sqlString(normalizeBackupType(state.backupType))}`);
+    clauses.push(`${countAlias}.archive_type = :backup_type`);
   }
   if (state.timeRange.from) {
-    clauses.push(`datetime(${countAlias}.started_at) >= datetime(${sqlString(state.timeRange.from)})`);
+    clauses.push(`datetime(${countAlias}.started_at) >= datetime(:from_ts)`);
   }
   if (state.timeRange.to) {
-    clauses.push(`datetime(${countAlias}.started_at) <= datetime(${sqlString(state.timeRange.to)})`);
+    clauses.push(`datetime(${countAlias}.started_at) <= datetime(:to_ts)`);
   }
   if (!state.includePrereq) {
     clauses.push(`(${countAlias}.prereq_status IS NULL OR ${countAlias}.prereq_status = 'SUCCESS')`);
@@ -490,7 +775,7 @@ function buildVerificationRunLimitClause(state, baseAlias = 'v', countAlias = 'v
     `(${countAlias}.started_at > ${baseAlias}.started_at OR ` +
     `(${countAlias}.started_at = ${baseAlias}.started_at AND ${countAlias}.id > ${baseAlias}.id))`
   );
-  return `(SELECT COUNT(*) FROM verification_runs ${countAlias} WHERE ${clauses.join(' AND ')}) < ${runLimit}`;
+  return `(SELECT COUNT(*) FROM verification_runs ${countAlias} WHERE ${clauses.join(' AND ')}) < CAST(:run_limit AS INTEGER)`;
 }
 
 function buildSelectedVerificationsCte(state) {
@@ -553,7 +838,10 @@ function buildVerificationSamplesSql(state, maxRestoredFiles, hasFailReasons) {
     : '';
   const limitClause = maxRestoredFiles == null
     ? ''
-    : `WHERE restored_rank <= ${requirePositiveInteger(maxRestoredFiles, 'Restored-file limit')}`;
+    : `WHERE restored_rank <= CAST(:sample_limit AS INTEGER)`;
+  if (maxRestoredFiles != null) {
+    requirePositiveInteger(maxRestoredFiles, 'Restored-file limit');
+  }
   return `WITH selected_verifications AS (
     ${selectedVerifications}
   ),
@@ -619,10 +907,9 @@ function parseBackupFocus() {
 
 function applyDashboardConnectionParams() {
   const params = new URLSearchParams(window.location.search);
-  const datasetteUrl = params.get('datasette');
-  if (datasetteUrl) document.getElementById('ds-url').value = datasetteUrl;
-  const database = params.get('database');
+  const database = normalizeDatabaseName(params.get('database'));
   if (database) document.getElementById('ds-db').value = database;
+  _dashboardQueryTimeoutMs = parseQueryTimeoutMs(params.get('query_timeout_ms'));
 }
 
 function applyDashboardFilterParams() {
@@ -684,9 +971,13 @@ function applyDashboardFilterParams() {
 function _buildDashboardUrlParams(options = {}) {
   const currentParams = new URLSearchParams(window.location.search);
   const params = new URLSearchParams();
-  const { base, db } = dsUrl();
-  if (base) params.set('datasette', base);
+  const db = normalizeDatabaseName(document.getElementById('ds-db')?.value || '');
   if (db) params.set('database', db);
+  const queryTimeoutMs = _dashboardQueryTimeoutMs
+    ?? parseQueryTimeoutMs(currentParams.get('query_timeout_ms'));
+  if (queryTimeoutMs != null) {
+    params.set('query_timeout_ms', String(queryTimeoutMs));
+  }
 
   const state = readDashboardFilterState();
   if (state.definition) params.set('definition', state.definition);
