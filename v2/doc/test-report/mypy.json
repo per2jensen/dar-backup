@@ -41,6 +41,7 @@
       "overload-cannot-match",
       "overload-overlap",
       "override",
+      "performance-limit",
       "prop-decorator",
       "redundant-cast",
       "return",
@@ -107,7 +108,7 @@
     "platform": "linux",
     "python_version": "3.11"
   },
-  "checks_sha256": "7f1ed6c4b6fd084c791eb6a075f01216bf4a12692c4a594ca07435dd57891305",
+  "checks_sha256": "424ba2b4865b5ae6d61a7b3feaa7317734aa64397bfe0dc6c639e8869881757d",
   "diagnostics": [],
   "exit_code": 0,
   "schema_version": 1,
@@ -121,5 +122,5 @@
     "warnings": 0
   },
   "target": "src/",
-  "version": "mypy 2.3.1 (compiled: yes)"
+  "version": "mypy 2.5.0 (compiled: yes)"
 }

@@ -43,7 +43,7 @@ pip install dar-backup  # run pip to install `dar-backup` into the virtual envir
 ```bash
 (venv) $ pip install dar-backup
 ...
-Successfully installed argcomplete-3.6.2 dar-backup-1.1.12 inputimeout-1.0.4 markdown-it-py-3.0.0 mdurl-0.1.2 pygments-2.19.1 rich-14.0.0
+Successfully installed argcomplete-3.6.2 dar-backup-1.1.13 inputimeout-1.0.4 markdown-it-py-3.0.0 mdurl-0.1.2 pygments-2.19.1 rich-14.0.0
 ```
 
 </details>
@@ -101,7 +101,7 @@ manager --create-db  --verbose
 ```bash
 (venv) $ manager --create-db  --verbose
 ========== Startup Settings ==========
-manager:                   1.1.12
+manager:                   1.1.13
 Operation:                 create-db
 Config file:               /tmp/dar-backup-conf/dar-backup.conf
 Backup dir:                /tmp/dar-backup/backups
@@ -134,7 +134,7 @@ dar-backup --full-backup  --verbose
 ```bash
 (venv) $ dar-backup --full-backup  --verbose
 ========== Startup Settings ==========
-dar-backup:               1.1.12
+dar-backup:               1.1.13
 Operation:                FULL backup
 dar path:                 /home/pj/.local/dar/bin/dar
 dar version:              2.7.21
@@ -206,7 +206,7 @@ find /tmp/dar-backup-data-dirs/restore
 ```bash
 (venv) $ dar-backup --restore demo_FULL_$(date '+%F') --verbose
 ========== Startup Settings ==========
-dar-backup:               1.1.12
+dar-backup:               1.1.13
 Operation:                restore
 dar path:                 /home/user/.local/dar/bin/dar
 dar version:              2.7.21

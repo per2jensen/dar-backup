@@ -1,0 +1,166 @@
+........................................................................ [  3%]
+........................................................................ [  7%]
+........................................................................ [ 10%]
+........................................................................ [ 14%]
+........................................................................ [ 17%]
+........................................................................ [ 21%]
+........................................................................ [ 25%]
+........................................................................ [ 28%]
+........................................................................ [ 32%]
+........................................................................ [ 35%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 50%]
+........................................................................ [ 53%]
+........................................................................ [ 57%]
+........................................................................ [ 60%]
+........................................................................ [ 64%]
+........................................................................ [ 68%]
+........................................................................ [ 71%]
+........................................................................ [ 75%]
+........................................................................ [ 78%]
+.....................................................................s.. [ 82%]
+........................................................................ [ 86%]
+........................................................................ [ 89%]
+........................................................................ [ 93%]
+........................................................................ [ 96%]
+................................s....................s.s.s....../usr/lib/python3.14/collections/__init__.py:453: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x70f779be0c70>
+  @classmethod
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/collections/__init__.py:453: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x70f779be14e0>
+  @classmethod
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/collections/__init__.py:453: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x70f779be06d0>
+  @classmethod
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/collections/__init__.py:453: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x70f779be0130>
+  @classmethod
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/lib/python3.14/collections/__init__.py:453: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x70f779be08b0>
+  @classmethod
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmp17xv8up2.py': No source for code: '/tmp/tmp17xv8up2.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmp7l1ji9jq.py': No source for code: '/tmp/tmp7l1ji9jq.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmp8xx3axeg.py': No source for code: '/tmp/tmp8xx3axeg.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpbh9f3bm0.py': No source for code: '/tmp/tmpbh9f3bm0.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpfhh0s0gk.py': No source for code: '/tmp/tmpfhh0s0gk.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmphfb2z7c5.py': No source for code: '/tmp/tmphfb2z7c5.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmphyvaotjs.py': No source for code: '/tmp/tmphyvaotjs.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpie98yp14.py': No source for code: '/tmp/tmpie98yp14.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpk3ap357r.py': No source for code: '/tmp/tmpk3ap357r.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpkexk9ty3.py': No source for code: '/tmp/tmpkexk9ty3.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpraqmmxih.py': No source for code: '/tmp/tmpraqmmxih.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpvmjr0qir.py': No source for code: '/tmp/tmpvmjr0qir.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+/home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/coverage/report_core.py:120: CoverageWarning: Couldn't parse '/tmp/tmpwpg0zrha.py': No source for code: '/tmp/tmpwpg0zrha.py'. (couldnt-parse); see https://coverage.readthedocs.io/en/7.16.2/messages.html#warning-couldnt-parse
+  coverage._warn(msg, slug="couldnt-parse")
+         [100%]
+=============================== warnings summary ===============================
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0/workdir/restore-root
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0/workdir/restore-root'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0/workdir
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0/workdir'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9/dar-backup-test0'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-af3e7aff-db77-41f5-ba49-f65daa8033e9'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0/workdir/restore-root
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0/workdir/restore-root'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0/workdir
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0/workdir'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6/dar-backup-test0'
+    warnings.warn(
+
+venv/lib/python3.14/site-packages/_pytest/pathlib.py:123
+  /home/pj/git/dar-backup/v2/venv/lib/python3.14/site-packages/_pytest/pathlib.py:123: PytestWarning: (rm_rf) error removing /tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6
+  <class 'OSError'>: [Errno 39] Directory not empty: '/tmp/pytest-of-pj/garbage-236d6aff-df9f-4ae0-a270-0c54963237b6'
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================================ tests coverage ================================
+_______________ coverage: platform linux, python 3.14.4-final-0 ________________
+
+Name                                                                                  Stmts   Miss  Cover
+---------------------------------------------------------------------------------------------------------
+/etc/python3.14/sitecustomize.py                                                          5      1    80%
+/tmp/pytest-of-pj/pytest-325/test_changelog_missing_exits_n0/stub.py                      5      1    80%
+/tmp/pytest-of-pj/pytest-325/test_changelog_missing_exits_n1/stub.py                      5      1    80%
+/tmp/pytest-of-pj/pytest-325/test_command_executor_failed_s0/fake-bin/multipass          94     72    23%
+/tmp/pytest-of-pj/pytest-325/test_command_runner_invalid_ut0/invalid_utf8.py              2      0   100%
+/tmp/pytest-of-pj/pytest-325/test_command_runner_utf8_split0/split_utf8.py                3      0   100%
+/tmp/pytest-of-pj/pytest-325/test_readme_missing_exits_nonz0/stub.py                      5      1    80%
+/tmp/pytest-of-pj/pytest-325/test_readme_missing_exits_nonz1/stub.py                      5      1    80%
+/tmp/pytest-of-pj/pytest-325/test_run_image_catalog_release0/fake-bin/multipass          94     77    18%
+/tmp/pytest-of-pj/pytest-325/test_run_image_failing_guest_r0/fake-bin/multipass          94     14    85%
+/tmp/pytest-of-pj/pytest-325/test_run_image_guest_release_m0/fake-bin/multipass          94     47    50%
+/tmp/pytest-of-pj/pytest-325/test_run_image_invalid_image_d0/fake-bin/multipass          94     56    40%
+/tmp/pytest-of-pj/pytest-325/test_run_image_launch_progress0/fake-bin/multipass          94     15    84%
+/tmp/pytest-of-pj/pytest-325/test_run_image_passing_guest_r0/fake-bin/multipass          94     15    84%
+/tmp/pytest-of-pj/pytest-325/test_run_image_setup_failure_r0/fake-bin/multipass          94     14    85%
+/tmp/pytest-of-pj/pytest-325/test_run_pytest_with_reports_o0/test_sample_failure.py       7      0   100%
+/tmp/pytest-of-pj/pytest-325/test_stream_command_delivers_l0/emit.py                      3      0   100%
+/tmp/pytest-of-pj/pytest-325/test_stream_command_stderr_utf0/stream_split_utf8.py         2      0   100%
+/tmp/pytest-of-pj/pytest-325/test_verify_coverage_added_fil0/wrapper-bin/dar             12      1    92%
+/tmp/pytest-of-pj/pytest-325/test_verify_failed_batch_falls0/wrapper-bin/dar             12      1    92%
+/tmp/tmpyucjed0x.py                                                                       3      0   100%
+scripts/large_scale_archive.py                                                           47      4    91%
+scripts/publish_pages_version.py                                                        141     28    80%
+scripts/rewrite_readme_links.py                                                          62     12    81%
+scripts/run_mypy_report.py                                                              134     29    78%
+scripts/update_quick_guide_versions.py                                                   84     12    86%
+src/dar_backup/__about__.py                                                               3      0   100%
+src/dar_backup/__init__.py                                                                0      0   100%
+src/dar_backup/archive_verification.py                                                  446     69    85%
+src/dar_backup/clean_log.py                                                             125     10    92%
+src/dar_backup/cleanup.py                                                               443     44    90%
+src/dar_backup/command_runner.py                                                        391     44    89%
+src/dar_backup/config_settings.py                                                       259      8    97%
+src/dar_backup/dar_backup.py                                                           1948    177    91%
+src/dar_backup/dar_backup_systemd.py                                                     82      1    99%
+src/dar_backup/dashboard.py                                                             169      7    96%
+src/dar_backup/data/__init__.py                                                           0      0   100%
+src/dar_backup/demo.py                                                                  165     12    93%
+src/dar_backup/exceptions.py                                                              2      0   100%
+src/dar_backup/installer.py                                                             123      4    97%
+src/dar_backup/instance_lock.py                                                         143     27    81%
+src/dar_backup/manager.py                                                              1276    120    91%
+src/dar_backup/mounts.py                                                                 56     11    80%
+src/dar_backup/restore_target_safety.py                                                 467     89    81%
+src/dar_backup/restoretest_catalog.py                                                   563    126    78%
+src/dar_backup/util.py                                                                  886     69    92%
+---------------------------------------------------------------------------------------------------------
+TOTAL                                                                                  8836   1220    86%
+Coverage XML written to file doc/test-report/coverage.xml
+2003 passed, 5 skipped, 2 deselected, 8 warnings in 1057.58s (0:17:37)
