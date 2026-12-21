@@ -41,6 +41,11 @@ Do not skip its plan-approval requirements.
 - Validate all inputs against the declared type, nullability, range, and emptiness contract.
 - Raise `ValueError` for bad inputs with a descriptive message
 
+### Testing
+
+- No monkeypatching unless necessary to simulate OS errors. Clearly explain when monkeypatcing is used.
+- Positive and negative test cases to prove added/modified/deleted functionality.
+
 ### Logging
 
 - Use the standard `logging` module — never `print()` for diagnostic output
