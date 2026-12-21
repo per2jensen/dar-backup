@@ -5,6 +5,12 @@ This file documents runs of `[v2/scripts/large_scale_test.sh](https://github.com
 
 The summary shows size of FULL and DIFF + max memory consumption of various programs.
 
+Each backup phase's archive is located by finding the unique first slice matching
+`<definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>.1.dar` in the run's private backup
+directory. Archive lookup does not reuse the run-start date, so a phase created
+after midnight is still found. Missing or ambiguous phase archives fail with an
+explicit discovery error.
+
 ## 2026-06-20
 
 Git commit: 4c03181

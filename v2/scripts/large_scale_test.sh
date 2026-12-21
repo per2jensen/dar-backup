@@ -21,7 +21,7 @@ cd "${PROJECT_DIR}"
 # add its name to RUN_VARIABLES (below the directory-layout block) too.
 
 DATESTAMP=$(date '+%Y-%m-%d_%H-%M-%S')             # Run identifier: used in RUN_DIR, LOGFILE, SUMMARY filenames, and the JSONL record
-DATE_OF_RUN=$(date '+%Y-%m-%d')                    # Calendar date only (pinned once at startup); matches the date dar-backup encodes in archive filenames
+DATE_OF_RUN=$(date '+%Y-%m-%d')                    # Calendar date pinned once at startup for run-level result reporting only; each backup phase chooses its own archive date
 BASE_DIR="/data/tmp/large-scale-test"               # --base: root directory for runs/, results/, and the diff-primer directory. Must have MIN_FREE_MULTIPLIER x source-size free space
 DEFINITION_NAME="large-scale-test"                  # Backup definition name (also the archive filename prefix); fixed, not currently a CLI option
 DEFINITION_CONTENT=""                               # --definition (required): the backup definition body (-R/-g/etc. lines) supplied by the caller
@@ -32,7 +32,7 @@ KEEP=0                                              # --keep: when 1, RUN_DIR is
 SMOKETEST=0                                         # --smoketest: when 1, skips mirroring this run's JSONL record into the tracked repo history file
 PREFLIGHT_ONLY=0                                    # --preflight-only: validate prerequisites and exit before creating run data
 TIMEOUT=86400                                       # --timeout: COMMAND_TIMEOUT_SECS written into the generated config (dar/par2/manager command timeout, seconds)
-SCRIPT_VERSION="10"                                 # Bumped whenever this script's behavior changes in a way worth tracking alongside JSONL history
+SCRIPT_VERSION="11"                                 # Bumped whenever this script's behavior changes in a way worth tracking alongside JSONL history
 MIN_FREE_MULTIPLIER=2                               # --min-free-multiplier: required free space under BASE_DIR, as a multiple of the estimated source data size
 BACKUP_ROOT="/data"                                 # --backup-root: the -R this run's --definition must use; DIFF_PRIMER_DIR is rebased under it instead of assuming -R is "/"
 DIFF_PRIMER_DIR=""                                  # Set below to "${BASE_DIR}/diff-primer"; synthetic data mutated at each phase to exercise DIFF/INCR/restore logic
@@ -487,20 +487,15 @@ init_manager_db() { manager --create-db --config-file "$CONFIG_FILE" --log-stdou
 
 # ── find archive base for a backup type ───────────────────────────────────────
 find_archive_base() {
-    local type="$1"
-    
-    # Explicitly construct the exact expected filename structure
-    local expected_base="${DEFINITION_NAME}_${type}_${DATE_OF_RUN}"
-    local expected_file="${BACKUP_DIR}/${expected_base}.1.dar"
+    local backup_type="$1"
 
-    # Verify the file is actually present on disk before claiming success
-    if [[ -f "$expected_file" ]]; then
-        echo "$expected_base"
-    else
-        # If it doesn't exist, log why directly to stderr so it bypasses command substitutions
-        echo "  FAIL  Expected slice file not found at: ${expected_file}" >&2
-        echo ""
-    fi
+    # Each backup invocation chooses its own calendar date. Discover the unique
+    # archive written in this run's private directory so midnight rollovers do
+    # not make a successful phase look missing.
+    python3 "${SCRIPT_DIR}/large_scale_archive.py" \
+        --backup-dir "$BACKUP_DIR" \
+        --definition-name "$DEFINITION_NAME" \
+        --backup-type "$backup_type"
 }
 
 cleanup() { stop_rss_monitor; [[ $KEEP -eq 0 ]] && rm -rf "$RUN_DIR" || info "Keeping run directory: $RUN_DIR"; }
@@ -528,8 +523,10 @@ else
     exit 1
 fi
 
-FULL_BASE=$(find_archive_base "FULL")
-[[ -z "${FULL_BASE}" ]] && { fail "No FULL base found"; exit 1; }
+if ! FULL_BASE=$(find_archive_base "FULL"); then
+    fail "No unique FULL base found; see archive discovery error above"
+    exit 1
+fi
 FULL_SLICES=$(count_slices "$FULL_BASE")
 
 check_dar_integrity  "$FULL_BASE" "FULL"
@@ -547,8 +544,10 @@ else
     exit 1
 fi
 
-DIFF_BASE=$(find_archive_base "DIFF")
-[[ -z "${DIFF_BASE}" ]] && { fail "No DIFF base found"; exit 1; }
+if ! DIFF_BASE=$(find_archive_base "DIFF"); then
+    fail "No unique DIFF base found; see archive discovery error above"
+    exit 1
+fi
 DIFF_SLICES=$(count_slices "$DIFF_BASE")
 check_dar_integrity  "$DIFF_BASE" "DIFF"
 check_par2_per_slice "$DIFF_BASE" "$DIFF_SLICES"
@@ -568,8 +567,10 @@ else
     exit 1
 fi
 
-INCR_BASE=$(find_archive_base "INCR")
-[[ -z "${INCR_BASE}" ]] && { fail "No INCR base found"; exit 1; }
+if ! INCR_BASE=$(find_archive_base "INCR"); then
+    fail "No unique INCR base found; see archive discovery error above"
+    exit 1
+fi
 INCR_SLICES=$(count_slices "$INCR_BASE")
 check_dar_integrity  "$INCR_BASE" "INCR"
 check_par2_per_slice "$INCR_BASE" "$INCR_SLICES"
