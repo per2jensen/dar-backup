@@ -152,5 +152,27 @@
       "signed": true,
       "key_fingerprint": "B54F5682F28DBA3622D78E0458DBFADBBBAC1BB1"
     }
+  },
+  {
+    "release_number": 7,
+    "version": "1.1.13",
+    "git_tag": "v2-1.1.13",
+    "git_revision": "94f92b7",
+    "created": "2026-12-21T09:55:07Z",
+    "pypi_url": "https://pypi.org/project/dar-backup/1.1.13/",
+    "artifacts": {
+      "wheel": {
+        "file": "dar_backup-1.1.13-py3-none-any.whl",
+        "sha256": "c853f791982108f6ed869279cb9b04afb43fc9a5287f0966d09b149f49697206"
+      },
+      "sdist": {
+        "file": "dar_backup-1.1.13.tar.gz",
+        "sha256": "e6e74cf267a553167628d7afe5af149bebfd03faa57867ec113bd897b40680b3"
+      }
+    },
+    "gpg": {
+      "signed": true,
+      "key_fingerprint": "B54F5682F28DBA3622D78E0458DBFADBBBAC1BB1"
+    }
   }
 ]
