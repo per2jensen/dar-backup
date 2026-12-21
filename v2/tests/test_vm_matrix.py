@@ -536,6 +536,56 @@ def test_validate_pytest_stream_output_unsupported_value_refuses_run(
     assert "must be 'yes' or 'no'" in completed.stderr
 
 
+def test_run_stage_success_leaves_failure_marker_absent(tmp_path: Path) -> None:
+    """A successful report stage must not record a failure marker.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+
+    completed = _run_shell_function(
+        tmp_path,
+        PYTEST_REPORT,
+        "run_stage",
+        ["pytest-execution", status_file, "/usr/bin/true"],
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert not status_file.exists()
+
+
+def test_run_stage_failure_records_stage_and_exit_code(tmp_path: Path) -> None:
+    """A failed report stage must preserve its identity and original status.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+
+    completed = _run_shell_function(
+        tmp_path,
+        PYTEST_REPORT,
+        "run_stage",
+        [
+            "pytest-execution",
+            status_file,
+            "/usr/bin/bash",
+            "-c",
+            "exit 7",
+        ],
+    )
+
+    assert completed.returncode == 7
+    assert status_file.read_text(encoding="utf-8") == "pytest-execution\t7\n"
+
+
 def test_run_report_command_non_streaming_large_output_retains_file(
     tmp_path: Path,
 ) -> None:
@@ -736,17 +786,120 @@ def test_record_storage_diagnostics_missing_output_refuses_run(tmp_path: Path) -
     assert "requires an output path" in completed.stderr
 
 
-def test_load_image_specs_production_matrix_contains_fedora_44() -> None:
-    """The tracked matrix must declare Fedora 44 as a first-class image."""
+def test_test_failure_detail_pytest_execution_marker_returns_pytest_failure(
+    tmp_path: Path,
+) -> None:
+    """A pytest execution marker must identify pytest specifically.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+    status_file.write_text("pytest-execution\t1\n", encoding="utf-8")
+
+    completed = _run_shell_function(
+        tmp_path,
+        RUN_IN_GUEST,
+        "test_failure_detail",
+        ["1", status_file],
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == "pytest failed with status 1\n"
+
+
+def test_test_failure_detail_mypy_marker_returns_mypy_failure(
+    tmp_path: Path,
+) -> None:
+    """A mypy marker must identify mypy specifically.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+    status_file.write_text("mypy\t2\n", encoding="utf-8")
+
+    completed = _run_shell_function(
+        tmp_path,
+        RUN_IN_GUEST,
+        "test_failure_detail",
+        ["2", status_file],
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == "mypy failed with status 2\n"
+
+
+def test_test_failure_detail_missing_marker_returns_neutral_failure(
+    tmp_path: Path,
+) -> None:
+    """Missing stage evidence must not incorrectly blame pytest.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+
+    completed = _run_shell_function(
+        tmp_path,
+        RUN_IN_GUEST,
+        "test_failure_detail",
+        ["1", status_file],
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == (
+        "test runner failed with status 1; failure stage unavailable\n"
+    )
+
+
+def test_test_failure_detail_mismatched_marker_returns_invalid_failure(
+    tmp_path: Path,
+) -> None:
+    """Contradictory stage evidence must fail closed without attribution.
+
+    Args:
+        tmp_path: Isolated pytest directory.
+
+    Returns:
+        None.
+    """
+    status_file = tmp_path / "test-failure-stage.tsv"
+    status_file.write_text("mypy\t2\n", encoding="utf-8")
+
+    completed = _run_shell_function(
+        tmp_path,
+        RUN_IN_GUEST,
+        "test_failure_detail",
+        ["1", status_file],
+    )
+
+    assert completed.returncode == 0
+    assert completed.stdout == (
+        "test runner failed with status 1; failure stage invalid\n"
+    )
+
+
+def test_load_image_specs_production_matrix_contains_fedora_45() -> None:
+    """The tracked matrix must declare Fedora 45 as a first-class image."""
     config_path = Path(__file__).parents[1] / "vm_test" / "images.json"
 
     specs = RUNNER.load_image_specs(config_path)
 
-    assert [spec.label for spec in specs] == ["ubuntu-24.04", "ubuntu-26.04", "fedora-44"]
+    assert [spec.label for spec in specs] == ["ubuntu-24.04", "ubuntu-26.04", "fedora-45"]
     fedora = specs[2]
     assert fedora.image == "fedora"
     assert fedora.expected_os_id == "fedora"
-    assert fedora.expected_version_id == "44"
+    assert fedora.expected_version_id == "45"
     assert fedora.provisioner == "fedora"
     assert fedora.expected_selinux_mode == "enforcing"
     assert fedora.expected_apparmor_mode == "unavailable"
@@ -1707,7 +1860,7 @@ def test_guest_result_writer_rpm_manifest_records_canonical_nevra(
     """
     completed, result_path = _run_guest_result_writer(
         tmp_path,
-        "dar\t1\t2.8.5\t1.fc44\tx86_64\nacl\t(none)\t2.3.2\t4.fc44\tx86_64\n",
+        "dar\t1\t2.8.5\t1.fc45\tx86_64\nacl\t(none)\t2.3.2\t4.fc45\tx86_64\n",
         RUNNER.PASS,
         manifest_format="rpm-nevra-v1",
     )
@@ -1723,14 +1876,14 @@ def test_guest_result_writer_rpm_manifest_records_canonical_nevra(
             "architecture": "x86_64",
             "epoch": "0",
             "name": "acl",
-            "release": "4.fc44",
+            "release": "4.fc45",
             "version": "2.3.2",
         },
         {
             "architecture": "x86_64",
             "epoch": "1",
             "name": "dar",
-            "release": "1.fc44",
+            "release": "1.fc45",
             "version": "2.8.5",
         },
     ]
@@ -1739,7 +1892,7 @@ def test_guest_result_writer_rpm_manifest_records_canonical_nevra(
     )
     manifest, digest, manager, manifest_format = RUNNER._package_manifest_evidence(
         payload,
-        "fedora-44",
+        "fedora-45",
         required=True,
     )
     assert manifest == payload["package_manifest"]
@@ -1756,7 +1909,7 @@ def test_guest_result_writer_records_enforcing_selinux_policy(tmp_path: Path) ->
     """
     completed, result_path = _run_guest_result_writer(
         tmp_path,
-        "dar\t0\t2.8.6\t1.fc44\tx86_64\n",
+        "dar\t0\t2.8.6\t1.fc45\tx86_64\n",
         RUNNER.PASS,
         manifest_format="rpm-nevra-v1",
         selinux_availability="available",
@@ -3130,19 +3283,19 @@ def test_render_vm_matrix_presentation_three_distributions_all_gate_status(
     fedora = json.loads(json.dumps(ubuntu_24))
     fedora.update(
         {
-            "label": "fedora-44",
+            "label": "fedora-45",
             "distribution": "Fedora",
-            "expected_version_id": "44",
+            "expected_version_id": "45",
         }
     )
-    fedora["guest"]["os_release"] = "Fedora Linux 44 (Cloud Edition)"
+    fedora["guest"]["os_release"] = "Fedora Linux 45 (Cloud Edition)"
     record["images"] = [ubuntu_24, ubuntu_26, fedora]
 
     passing_badge = RUNNER.render_vm_matrix_badge(record)
     passing_readme = RUNNER.render_vm_matrix_readme_block(record)
 
-    assert passing_badge["message"] == "Ubuntu 24.04 + Ubuntu 26.04 + Fedora 44 passing"
-    assert "| Fedora Linux 44 (Cloud Edition) |" in passing_readme
+    assert passing_badge["message"] == "Ubuntu 24.04 + Ubuntu 26.04 + Fedora 45 passing"
+    assert "| Fedora Linux 45 (Cloud Edition) |" in passing_readme
     assert "| Distribution | dar-backup | Python | DAR | PAR2 |" in passing_readme
 
     record["passed"] = False

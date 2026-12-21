@@ -98,6 +98,31 @@ run_report_command() {
   "$@" > "${output_path}" 2>&1
 }
 
+run_stage() {
+  if [[ "$#" -lt 3 ]]; then
+    >&2 echo "ERROR: run_stage requires STAGE, STATUS_FILE, and COMMAND"
+    return 1
+  fi
+  local stage="$1"
+  local status_file="$2"
+  shift 2
+
+  if [[ -z "${stage}" || -z "${status_file}" || ! -d "$(dirname "${status_file}")" || -L "${status_file}" ]]; then
+    >&2 echo "ERROR: invalid stage status destination: ${status_file:-<empty>}"
+    return 1
+  fi
+
+  local status=0
+  "$@" || status=$?
+  if [[ "${status}" -eq 0 ]]; then
+    return 0
+  fi
+  if ! printf '%s\t%s\n' "${stage}" "${status}" > "${status_file}"; then
+    >&2 echo "ERROR: cannot record failed test stage '${stage}' in ${status_file}"
+  fi
+  return "${status}"
+}
+
 run_pytest_with_reports() {
   if [[ "$#" -lt 4 ]]; then
     >&2 echo "ERROR: run_pytest_with_reports requires JSON, JUNIT, COVERAGE_XML, and pytest arguments"
@@ -176,6 +201,9 @@ TS="$(date -u +%Y-%m-%dT%H-%M-%SZ)"
 mkdir -p "$OUTDIR"
 
 BASE="${OUTDIR}/dar-backup-${VER}__pytest-${MODE}__${TS}"
+# Written only on failure; run_in_guest.sh reads the exact stage and exit code.
+FAILURE_STAGE_FILE="${OUTDIR}/test-failure-stage.tsv"
+rm -f -- "${FAILURE_STAGE_FILE}"
 
 TXT="${BASE}.txt"
 JSON="${BASE}.json"
@@ -207,20 +235,23 @@ echo
 # 0) Static type check (fails the run on error, same as ruff in release.sh)
 echo "=== mypy ==="
 MYPY_JSON="${OUTDIR}/mypy.json"
-python scripts/run_mypy_report.py --output "${MYPY_JSON}" src/
+run_stage mypy "${FAILURE_STAGE_FILE}" \
+  python scripts/run_mypy_report.py --output "${MYPY_JSON}" src/
 echo
 
 # Define coverage output next to the other artifacts
 COV_XML="${OUTDIR}/coverage.xml"
 
 # 1) Collection inventory (skip coverage to avoid noisy reports)
-run_report_command \
+run_stage pytest-collection "${FAILURE_STAGE_FILE}" \
+  run_report_command \
   "$COLLECT" \
   "$PYTEST_STREAM_OUTPUT" \
   pytest "${COLLECT_BASETEMP_ARGS[@]}" -q --collect-only --no-cov -m "$MARKS"
 
 # 2) Execution (TXT + JSON)
-run_report_command \
+run_stage pytest-execution "${FAILURE_STAGE_FILE}" \
+  run_report_command \
   "$TXT" \
   "$PYTEST_STREAM_OUTPUT" \
   run_pytest_with_reports \
@@ -265,7 +296,8 @@ COV_DATA_FILE="$(get_cov_data_file)"
 
 if ls "${COV_DATA_FILE}" "${COV_DATA_FILE}".* >/dev/null 2>&1; then
   coverage combine || true
-  coverage xml -i -o "$COV_XML"
+  run_stage coverage-xml "${FAILURE_STAGE_FILE}" \
+    coverage xml -i -o "$COV_XML"
   echo "Coverage XML written to file $COV_XML"
 
   # Cleanup intermediate coverage data

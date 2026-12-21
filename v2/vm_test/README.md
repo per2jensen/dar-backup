@@ -1,7 +1,7 @@
 # Fresh Linux VM compatibility tests
 
 This runner creates disposable Multipass VMs for Ubuntu 24.04, Ubuntu 26.04,
-and Fedora 44, installs dar-backup's system and Python dependencies, and runs
+and Fedora 45, installs dar-backup's system and Python dependencies, and runs
 the committed application source and tests from the same immutable Git
 revision.
 
@@ -9,7 +9,7 @@ The matrix is declarative. Each entry identifies its distribution, expected
 Multipass catalogue release, required `os-release` identity, and allow-listed
 provisioner. This is particularly important for Multipass's unversioned
 `fedora` alias: the controller refuses to launch tests unless it still resolves
-to Fedora 44, then validates `ID=fedora` and `VERSION_ID=44` in the guest.
+to Fedora 45, then validates `ID=fedora` and `VERSION_ID=45` in the guest.
 
 VM disks, downloaded Multipass images, source staging, and test reports are
 kept on a dedicated SSD. The controller refuses to run unless the configured
@@ -178,6 +178,11 @@ Guest console output, pytest text/JSON/JUnit reports, collection inventory,
 coverage, the complete structured mypy diagnostics, the raw distribution
 package manifest, tool versions, and host controller logs are retained for
 diagnosis.
+Failed guest test runs record the exact failing stage in their result detail:
+`mypy`, `pytest collection`, `pytest execution`, or coverage report
+generation. If the stage marker is missing or inconsistent with the runner's
+exit status, the detail reports a neutral test-runner failure instead of
+incorrectly attributing the failure to mypy or pytest.
 Restore-test compatibility artifacts are retained under each guest result's
 `restoretest-catalog/` directory: DAR version output, raw XML, raw slicing
 stdout/stderr, positional Data/EA/FSA row evidence, the parsed reconciliation

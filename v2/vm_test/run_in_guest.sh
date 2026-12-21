@@ -520,6 +520,53 @@ cleanup_work_dir() {
     fi
 }
 
+test_failure_detail() {
+    if [[ "$#" -ne 2 ]]; then
+        >&2 echo "ERROR: test_failure_detail requires EXIT_CODE and FAILURE_STAGE_FILE"
+        return 1
+    fi
+    local exit_code="$1"
+    local failure_stage_file="$2"
+
+    if [[ ! "${exit_code}" =~ ^[0-9]+$ ]]; then
+        >&2 echo "ERROR: invalid test runner exit code: ${exit_code}"
+        return 1
+    fi
+    if [[ ! -f "${failure_stage_file}" || -L "${failure_stage_file}" ]]; then
+        printf 'test runner failed with status %s; failure stage unavailable\n' "${exit_code}"
+        return 0
+    fi
+
+    local stage=""
+    local recorded_exit_code=""
+    local extra_field=""
+    IFS=$'\t' read -r stage recorded_exit_code extra_field < "${failure_stage_file}" || true
+    if [[ -z "${stage}" || -z "${recorded_exit_code}" || -n "${extra_field}" \
+        || ! "${recorded_exit_code}" =~ ^[0-9]+$ \
+        || "${recorded_exit_code}" -ne "${exit_code}" ]]; then
+        printf 'test runner failed with status %s; failure stage invalid\n' "${exit_code}"
+        return 0
+    fi
+
+    case "${stage}" in
+        mypy)
+            printf 'mypy failed with status %s\n' "${recorded_exit_code}"
+            ;;
+        pytest-collection)
+            printf 'pytest collection failed with status %s\n' "${recorded_exit_code}"
+            ;;
+        pytest-execution)
+            printf 'pytest failed with status %s\n' "${recorded_exit_code}"
+            ;;
+        coverage-xml)
+            printf 'coverage report generation failed with status %s\n' "${recorded_exit_code}"
+            ;;
+        *)
+            printf 'test runner failed with status %s; failure stage invalid\n' "${exit_code}"
+            ;;
+    esac
+}
+
 # Invoked after a transferred archive has been successfully consumed.
 # shellcheck disable=SC2329
 remove_transferred_archive() {
@@ -805,7 +852,9 @@ if [[ "${PYTEST_EXIT_CODE}" -eq 0 ]]; then
     FINAL_EXIT_CODE=0
 else
     STATUS="TEST_FAILED"
-    DETAIL="pytest or mypy failed with status ${PYTEST_EXIT_CODE}"
+    DETAIL="$(test_failure_detail \
+        "${PYTEST_EXIT_CODE}" \
+        "${RESULT_DIR}/pytest/test-failure-stage.tsv")"
     FINAL_EXIT_CODE=1
 fi
 

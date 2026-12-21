@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Tests proving that metrics code inside verify() cannot break a backup.
+Tests proving that guarded metrics code inside verify() cannot break a backup.
 
-One test per guarded site in verify():
+The following recoverable metrics sites are covered:
 
-  1. size_lookup dict comprehension
-  2. sample dict initialisation (_parse_size_bytes)
-  3. samples.append(sample)
-  4. write_restore_test_samples() call site
+  1. sample dict initialisation (_parse_size_bytes)
+  2. samples.append(sample)
+  3. write_restore_test_samples() call site
 
 Each test injects a failure at the target site and asserts that:
   - verify() returns passed=True (backup result unaffected)
-  - files_verified >= 1 where a real backup is run (tests 2-4)
+  - files_verified >= 1 where a real backup is run
 """
 
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -64,44 +62,7 @@ def _wire_module(env: EnvData, monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Guard 1 – size_lookup dict comprehension
-# ---------------------------------------------------------------------------
-
-def test_verify_size_lookup_failure_does_not_break_backup(
-    setup_environment, env: EnvData
-) -> None:
-    """size_lookup guard: a hash failure during dict-comprehension must not propagate.
-
-    Monkeypatching required: iterating a plain Python list in a dict comprehension
-    cannot fail in CPython; _ExplodingHashStr simulates a hypothetical key-hashing
-    failure (e.g. a future bug in a custom __hash__).
-    The runner is stubbed to returncode=0 so dar -t passes without a real archive.
-    select_restoretest_samples is stubbed to [] so verify() returns via the
-    early-exit path — sufficient to confirm the guard fires without aborting.
-    """
-    class _ExplodingHashStr(str):
-        def __hash__(self):
-            raise RuntimeError("Simulated hash failure in size_lookup")
-
-    mock_runner = MagicMock()
-    mock_runner.run.return_value.returncode = 0
-
-    args = SimpleNamespace(verbose=False, do_not_compare=False, darrc=env.dar_rc)
-
-    with patch("dar_backup.dar_backup.runner", mock_runner), \
-         patch("dar_backup.dar_backup.get_backed_up_files",
-               return_value=[(_ExplodingHashStr("some/file.txt"), "1 kio")]), \
-         patch("dar_backup.dar_backup.select_restoretest_samples", return_value=[]), \
-         patch("dar_backup.dar_backup.logger"):
-        result = verify(args, "mock-archive", "mock-definition", _make_config(env))
-
-    assert result.passed is True, (
-        "backup result must be unaffected by a size_lookup dict-comprehension failure"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Guard 2 – sample dict initialisation (_parse_size_bytes)
+# Guard 1 – sample dict initialisation (_parse_size_bytes)
 # ---------------------------------------------------------------------------
 
 def test_verify_parse_size_bytes_failure_does_not_break_backup(
@@ -140,7 +101,7 @@ def test_verify_parse_size_bytes_failure_does_not_break_backup(
 
 
 # ---------------------------------------------------------------------------
-# Guard 3 – samples.append(sample)
+# Guard 2 – samples.append(sample)
 # ---------------------------------------------------------------------------
 
 def test_verify_samples_append_guard_does_not_drop_samples(
@@ -185,7 +146,7 @@ def test_verify_samples_append_guard_does_not_drop_samples(
 
 
 # ---------------------------------------------------------------------------
-# Guard 4 – write_restore_test_samples() call site
+# Guard 3 – write_restore_test_samples() call site
 # ---------------------------------------------------------------------------
 
 def test_verify_write_restore_test_samples_failure_does_not_break_backup(

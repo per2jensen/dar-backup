@@ -31,16 +31,16 @@
       "cpus": 2
     },
     {
-      "label": "fedora-44",
+      "label": "fedora-45",
       "image": "fedora",
       "distribution": "Fedora",
       "expected_os_id": "fedora",
-      "expected_version_id": "44",
-      "expected_catalog_release": "44",
+      "expected_version_id": "45",
+      "expected_catalog_release": "45",
       "expected_selinux_mode": "enforcing",
       "expected_apparmor_mode": "unavailable",
       "provisioner": "fedora",
-      "instance_name": "dar-backup-test-fedora-44",
+      "instance_name": "dar-backup-test-fedora-45",
       "disk": "40G",
       "memory": "4G",
       "cpus": 2
