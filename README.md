@@ -128,14 +128,14 @@ rm -rf ~/venv/dar-backup
 distribution images. Each VM installs the distribution's DAR, PAR2, and
 Python dependencies before running the full pytest suite and mypy.
 
-**Latest full VM matrix:** PASS at `2026-11-11T15:11:32Z` for
-[commit `b99cfa68b5c9`](https://github.com/per2jensen/dar-backup/commit/b99cfa68b5c9ae28570db681541790b157df370b).
+**Latest full VM matrix:** PASS at `2026-12-21T06:10:26Z` for
+[commit `921835687ea3`](https://github.com/per2jensen/dar-backup/commit/921835687ea301644ef58ec89ebcfd26f76f6265).
 
 | Distribution | dar-backup | Python | DAR | PAR2 | pytest | mypy | Result |
 |---|---:|---:|---:|---:|---|---|---|
-| Ubuntu 24.04.5 LTS | 1.1.12 | 3.12.3 | 2.7.13 | 0.8.1 | 1828 passed, 5 skipped, 0 failed | PASS | PASS |
-| Ubuntu 26.04.1 LTS | 1.1.12 | 3.14.4 | 2.8.3 | 1.1.1 | 1827 passed, 6 skipped, 0 failed | PASS | PASS |
-| Fedora Linux 44 (Cloud Edition) | 1.1.12 | 3.14.3 | 2.8.6 | 1.1.1 | 1841 passed, 5 skipped, 0 failed | PASS | PASS |
+| Ubuntu 24.04.5 LTS | 1.1.13 | 3.12.3 | 2.7.13 | 0.8.1 | 1947 passed, 28 skipped, 0 failed | PASS | PASS |
+| Ubuntu 26.04.1 LTS | 1.1.13 | 3.14.4 | 2.8.3 | 1.1.1 | 1946 passed, 29 skipped, 0 failed | PASS | PASS |
+| Fedora Linux 45 (Cloud Edition) | 1.1.13 | 3.15.0 | 2.8.6 | 1.3.0 | 1960 passed, 28 skipped, 0 failed | PASS | PASS |
 
 Each VM uses 2 vCPUs, 4G RAM, and a 40G virtual disk.
 

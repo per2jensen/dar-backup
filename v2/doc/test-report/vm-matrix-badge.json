@@ -1,7 +1,7 @@
 {
-  "color": "orange",
-  "isError": true,
+  "color": "brightgreen",
+  "isError": false,
   "label": "Linux VM matrix",
-  "message": "matrix infrastructure failure",
+  "message": "Ubuntu 24.04 + Ubuntu 26.04 + Fedora 45 passing",
   "schemaVersion": 1
 }

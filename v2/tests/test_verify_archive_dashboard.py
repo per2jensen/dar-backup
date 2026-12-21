@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,81 @@ globalThis.window = {
   history: { replaceState() {} },
 };
 """
+
+
+class _InlineScriptCollector(HTMLParser):
+    """Collect inline script bodies from dashboard HTML."""
+
+    def __init__(self) -> None:
+        """Initialize an empty inline-script collection."""
+        super().__init__(convert_charrefs=False)
+        self.scripts: list[str] = []
+        self._buffer: list[str] = []
+        self._inside_inline_script = False
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        """Begin buffering an inline script element.
+
+        Args:
+            tag: Parsed HTML tag name.
+            attrs: Parsed attribute name/value pairs.
+
+        Returns:
+            None.
+        """
+        if tag != "script":
+            return
+        attributes = dict(attrs)
+        if "src" in attributes:
+            return
+        self._inside_inline_script = True
+        self._buffer = []
+
+    def handle_data(self, data: str) -> None:
+        """Collect character data from an inline script element.
+
+        Args:
+            data: Script character data.
+
+        Returns:
+            None.
+        """
+        if self._inside_inline_script:
+            self._buffer.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Finish buffering an inline script element.
+
+        Args:
+            tag: Parsed HTML tag name.
+
+        Returns:
+            None.
+        """
+        if tag != "script" or not self._inside_inline_script:
+            return
+        self.scripts.append("".join(self._buffer))
+        self._buffer = []
+        self._inside_inline_script = False
+
+
+def _inline_scripts(html: str) -> list[str]:
+    """Extract inline script bodies in document order.
+
+    Args:
+        html: Complete HTML document.
+
+    Returns:
+        Inline script bodies, excluding external script elements.
+    """
+    parser = _InlineScriptCollector()
+    parser.feed(html)
+    parser.close()
+    return parser.scripts
 
 
 def _run_node(script: str) -> Any:
@@ -82,19 +157,23 @@ vm.runInContext(dom + "\\n" + common + "\\n" + {json.dumps(body)}, context);
     return _run_node(script)
 
 
-def _run_page_js(body: str) -> Any:
+def _run_page_js(body: str, html: str = _VERIFY_HTML) -> Any:
     """Run shared JavaScript and verify-page functions without initializing DOM.
 
     Args:
         body: JavaScript statements that print JSON.
+        html: Complete dashboard HTML document.
 
     Returns:
         Parsed JSON result.
     """
-    match = re.search(r"<script>(.*?)</script>", _VERIFY_HTML, re.DOTALL)
-    if match is None:
+    inline_scripts = _inline_scripts(html)
+    if not inline_scripts:
         raise AssertionError("verify-archive.html has no inline script")
-    inline = match.group(1).replace("\ninitializeVerifyArchiveDashboard();", "")
+    inline = "\n".join(inline_scripts).replace(
+        "\ninitializeVerifyArchiveDashboard();",
+        "",
+    )
     script = f"""
 const vm = require('vm');
 const context = vm.createContext({{ URLSearchParams, Intl, console }});
@@ -214,6 +293,19 @@ def test_verify_archive_page_structure_and_navigation() -> None:
     assert "tableName: 'verification_runs'" in _VERIFY_HTML
     assert 'id="nav-verify-archive"' in _OVERVIEW_HTML
     assert 'id="nav-verify-archive"' in _RESTORE_HTML
+
+
+def test_inline_scripts_mixed_case_script_returns_body() -> None:
+    """Mixed-case inline script tags must be extracted without regex parsing."""
+    assert _inline_scripts("<SCRIPT>const marker = 42;</SCRIPT>") == [
+        "const marker = 42;",
+    ]
+
+
+def test_run_page_js_external_script_only_raises_assertion() -> None:
+    """A page without inline script must fail before invoking Node."""
+    with pytest.raises(AssertionError, match="no inline script"):
+        _run_page_js("", '<script src="dashboard-common.js"></script>')
 
 
 def test_verification_sql_filters_and_run_limit(tmp_path: Path) -> None:
