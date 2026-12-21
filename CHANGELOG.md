@@ -3,7 +3,7 @@
 
 High-level release summary. For detailed per-release notes see [v2/Changelog.md](v2/Changelog.md).
 
-## v2-1.1.13 - not released
+## v2-1.1.13 - 2026-12-22
 
 - [BUGFIX] test-restores when selecting files from slices
 - New dashboard views: `Restore tests` and `Archive verifications`

@@ -3,6 +3,8 @@
 
 For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
+## v2-1.1.13 - 2026-12-22
+
 ### Added
 
 - **Standalone archive verification command** (`archive_verification.py`, `pyproject.toml`, `test_archive_verification.py`, `test_archive_verification_real.py`, `doc/archive-verification.md`) — `archive-verification ARCHIVE --restore-dir DIR` verifies an archive stored anywhere without a configuration file or access to `BACKUP_DIR`. It runs `dar -t`, lists saved files with byte-precise DAR XML output (`-ay`), applies inclusive 1024-based minimum/maximum size filters, randomly restores up to `--files` entries (or all eligible entries when fewer exist), and uses dar-backup's locked, symlink-safe restore-target protection with `REJECT_SELECTED_PATHS` so selected paths are never overwritten. It prints a versioned, indented JSON result to stdout, optionally writes the same summary atomically with `--summary`, reports per-file restore outcomes, rejects unknown or abbreviated options with exit code 2, and leaves restored files in the mandatory operator-chosen directory. PAR2 verification is intentionally deferred while the summary schema reserves room for an additive future section.
