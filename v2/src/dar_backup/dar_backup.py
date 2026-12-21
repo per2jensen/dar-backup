@@ -3540,19 +3540,48 @@ def print_markdown(source: str, from_string: bool = False, pretty: bool = True):
 
 
 
-def _resolve_doc_path(path: Optional[str], filename: str) -> Path:
+def _resolve_doc_path(
+    path: Optional[str],
+    filename: str,
+    *,
+    module_file: Optional[Path] = None,
+) -> Path:
+    """Resolve a bundled, generated, or source-checkout documentation file.
+
+    Package-local copies are preferred so installed wheels remain
+    self-contained. Source checkouts also fall back to the repository root
+    because build scripts remove generated package copies after producing a
+    wheel.
+
+    Args:
+        path: Explicit documentation path, if supplied.
+        filename: Documentation filename to resolve.
+        module_file: Optional module path used for deterministic source-layout
+            resolution in tests. Defaults to this module's file.
+
+    Returns:
+        The first existing candidate, or the first candidate path when none
+        exists.
+
+    Raises:
+        ValueError: If ``module_file`` is not a Path.
+    """
     if path:
         return Path(path)
 
+    if module_file is not None and not isinstance(module_file, Path):
+        raise ValueError("module_file must be a pathlib.Path")
+    source_file = (module_file if module_file is not None else Path(__file__)).resolve()
     candidates = [
         Path.cwd() / "src" / "dar_backup" / filename,
-        Path(__file__).parent / filename,
+        source_file.parent / filename,
     ]
 
-    try:
-        candidates.append(Path(__file__).resolve().parents[2] / filename)
-    except IndexError:
-        pass
+    for parent_index in (2, 3):
+        try:
+            candidates.append(source_file.parents[parent_index] / filename)
+        except IndexError:
+            continue
 
     for candidate in candidates:
         if candidate.exists():

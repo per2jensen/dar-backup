@@ -10,6 +10,7 @@ Two fixture families:
 
 import shutil
 import subprocess
+from contextlib import chdir
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,53 @@ def test_resolve_doc_path_finds_real_changelog(real_docs):
     assert "dar-backup" in content.lower(), (
         f"Changelog.md at {path} does not contain real project content"
     )
+
+
+def test_resolve_doc_path_source_checkout_falls_back_to_repository_readme(
+    tmp_path: Path,
+) -> None:
+    """Source checkouts resolve README.md from the repository root."""
+    from dar_backup.dar_backup import _resolve_doc_path
+
+    repository = tmp_path / "repository"
+    package_dir = repository / "v2" / "src" / "dar_backup"
+    package_dir.mkdir(parents=True)
+    module_file = package_dir / "dar_backup.py"
+    module_file.touch()
+    repository_readme = repository / "README.md"
+    repository_readme.write_text("# Source checkout README\n", encoding="utf-8")
+
+    working_directory = tmp_path / "outside"
+    working_directory.mkdir()
+    with chdir(working_directory):
+        path = _resolve_doc_path(None, "README.md", module_file=module_file)
+
+    assert path == repository_readme
+    assert path.read_text(encoding="utf-8") == "# Source checkout README\n"
+
+
+def test_resolve_doc_path_missing_readme_remains_unresolved(
+    tmp_path: Path,
+) -> None:
+    """A missing README is returned as a non-existent candidate and fails clearly."""
+    from dar_backup.dar_backup import _resolve_doc_path, print_markdown
+
+    repository = tmp_path / "repository"
+    package_dir = repository / "v2" / "src" / "dar_backup"
+    package_dir.mkdir(parents=True)
+    module_file = package_dir / "dar_backup.py"
+    module_file.touch()
+
+    working_directory = tmp_path / "outside"
+    working_directory.mkdir()
+    with chdir(working_directory):
+        path = _resolve_doc_path(None, "README.md", module_file=module_file)
+
+    assert path == working_directory / "src" / "dar_backup" / "README.md"
+    assert not path.exists()
+    with pytest.raises(SystemExit) as exc_info:
+        print_markdown(str(path), pretty=False)
+    assert exc_info.value.code == 1
 
 
 @pytest.mark.parametrize("option", ["--readme", "--readme-pretty", "--changelog", "--changelog-pretty"])
