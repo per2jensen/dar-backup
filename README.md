@@ -18,6 +18,17 @@ The goal is not merely to create backup copies. The goal is to keep those copies
 even if the original machine, operating system, package versions, or administrator are no longer
 available.
 
+## 🎬 Quick Demo
+
+See `dar-backup` in action—from setting up an isolated `/tmp` demo environment and initializing the `dar_manager` catalog to running a verified full backup with PAR2 redundancy and inspecting the archive contents:
+
+https://github.com/user-attachments/assets/11f80efd-117e-40ff-9db8-c060f30e52f2
+
+
+> **Note:** This demo is generated reproducibly using [VHS](https://github.com/charmbracelet/vhs). You can inspect or re-record the exact sequence from [`dar-backup-demo.tape`](assets/vhs/dar-backup-demo.tape).
+
+## Intro
+
 `dar-backup` automates FULL / DIFF / INCR as independent archive types built on two exceptional
 open-source tools:
 
