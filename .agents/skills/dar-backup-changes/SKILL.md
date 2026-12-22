@@ -1,3 +1,14 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 Per Jensen
+SPDX-License-Identifier: GPL-3.0-or-later
+ 
+This file is part of dar-backup-image:
+https://github.com/per2jensen/dar-backup
+ 
+License terms and warranty disclaimer:
+https://github.com/per2jensen/dar-backup/blob/main/LICENSE
+--->
+
 ---
 name: dar-backup-changes
 description: Use for every task in any checkout or worktree of the dar-backup repository, including implementation, tests, documentation, and changelog updates. Skip it for unrelated repositories.

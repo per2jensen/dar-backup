@@ -1,3 +1,14 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 Per Jensen
+SPDX-License-Identifier: GPL-3.0-or-later
+ 
+This file is part of dar-backup-image:
+https://github.com/per2jensen/dar-backup
+ 
+License terms and warranty disclaimer:
+https://github.com/per2jensen/dar-backup/blob/main/LICENSE
+--->
+
 # Philosophy
 
 - **Defensive coding**: assume inputs are wrong until validated
