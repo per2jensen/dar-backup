@@ -366,8 +366,6 @@ Manual setup for a real installation — configuration, catalog databases, first
 
 → [Getting Started](v2/doc/getting-started.md)
 
-user
-
 ## Status
 
 **1.0.0 milestone reached**
@@ -504,7 +502,7 @@ Please review the [Code of Conduct](CODE_OF_CONDUCT.md) to help keep this projec
 
 ## Projects these scripts benefit from
 
- 1. [The wonderful dar achiver](https://github.com/Edrusb/DAR)
+ 1. [The wonderful dar archiver](https://github.com/Edrusb/DAR)
  2. [The Parchive suite](https://github.com/Parchive)
  3. [shellcheck - a bash linter](https://github.com/koalaman/shellcheck)
  4. [Ubuntu of course :-)](https://ubuntu.com/)
