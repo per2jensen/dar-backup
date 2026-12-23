@@ -22,7 +22,7 @@ available.
 
 See `dar-backup` in action—from setting up an isolated `/tmp` demo environment and initializing the `dar_manager` catalog to running a verified full backup with PAR2 redundancy and inspecting the archive contents:
 
-https://github.com/user-attachments/assets/11f80efd-117e-40ff-9db8-c060f30e52f2
+https://github.com/user-attachments/assets/c4d43dff-2d83-4fb5-8e98-683dc94fa254
 
 > **Note:** This demo is generated reproducibly using [VHS](https://github.com/charmbracelet/vhs). You can inspect or re-record the exact sequence from [`dar-backup-demo.tape`](assets/vhs/dar-backup-demo.tape).
 
