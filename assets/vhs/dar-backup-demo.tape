@@ -3,12 +3,16 @@ Output dar-backup-demo.mp4
 Set FontSize 16
 Set Width 1300
 Set Height 680
-Set Framerate 30
+Set Framerate 24
 Set Theme "Catppuccin Mocha"
-Set TypingSpeed 45ms
+Set TypingSpeed 35ms
 
 # Set up the virtual environment and clean prompt off-camera
 Hide
+Type "reset"
+Enter
+Type "export PS1='$ '"
+Enter
 Type "rm -rf /tmp/dar-backup*"
 Enter
 Type "rm -fr /tmp/venv-dar-backup"
@@ -18,8 +22,6 @@ Enter
 Type "source /tmp/venv-dar-backup/bin/activate"
 Enter
 Type "pip install --quiet dar-backup"
-Enter
-Type "export PS1='$ '"
 Enter
 Type "clear"
 Enter
@@ -51,18 +53,45 @@ Type "# 4. Run a full backup with verification & PAR2"
 Enter
 Type "dar-backup --full-backup  --verbose  --log-stdout"
 Enter
-Sleep 4s
+Sleep 3s
 
 # 5. List archives
 Type "# 5. List archives (only 1 FULL demo archive)"
 Enter
 Type "dar-backup --list"
 Enter
-Sleep 5s
+Sleep 3s
 
 # 6. List contents of FULL backup of `demo` backup-definition
 Type "# 6. List contents of FULL backup of `demo` backup-definition"
 Enter
 Type "dar-backup --list-contents demo_FULL_$(date '+%Y-%m-%d')"
 Enter
-Sleep 6s
+Sleep 3s
+
+
+Hide
+Type "rm -fr /tmp/dar-backup-data-dirs/restore/*"
+Enter
+Show
+
+# 7. Show there are no files in the restore dir/
+Type "# 7. Show there are no files in the restore dir/"
+Enter
+Type "find /tmp/dar-backup-data-dirs/restore/"
+Enter
+Sleep 2s
+
+# 8. Restore the FULL backup to the restore-dir/
+Type "# 8. Restore the FULL backup to the restore dir/"
+Enter
+Type "dar-backup --restore demo_FULL_$(date '+%F')"
+Enter
+Sleep 2s
+
+# 9. Show the restored files
+Type "# 9. Show the restored files"
+Enter
+Type "find /tmp/dar-backup-data-dirs/restore/"
+Enter
+Sleep 2s

@@ -18,12 +18,11 @@ The goal is not merely to create backup copies. The goal is to keep those copies
 even if the original machine, operating system, package versions, or administrator are no longer
 available.
 
-## 🎬 Quick Demo
+## Quick Demo
 
 See `dar-backup` in action—from setting up an isolated `/tmp` demo environment and initializing the `dar_manager` catalog to running a verified full backup with PAR2 redundancy and inspecting the archive contents:
 
 https://github.com/user-attachments/assets/11f80efd-117e-40ff-9db8-c060f30e52f2
-
 
 > **Note:** This demo is generated reproducibly using [VHS](https://github.com/charmbracelet/vhs). You can inspect or re-record the exact sequence from [`dar-backup-demo.tape`](assets/vhs/dar-backup-demo.tape).
 
@@ -81,55 +80,6 @@ Not if you want:
 
 - You need **multiple backups per day** — dar-backup is designed around one backup run per day
    per definition (one FULL, one DIFF, one INCR)
-
-## Quick start (TL;DR)
-Version **1.1.13** · reached **1.0.0** on October 9, 2025 · [Changelog](CHANGELOG.md)
-
-Try `dar-backup` in minutes using the built-in demo:
-
-```bash
-# 1. Install dependencies (Ubuntu/Debian)
-sudo apt install dar par2 python3 python3-venv
-
-# 2. Create and activate a virtual environment
-python3 -m venv ~/venv/dar-backup
-source ~/venv/dar-backup/bin/activate
-
-# 3. Install dar-backup
-pip install dar-backup
-
-# 4. Run the demo (creates sample archives, catalog db, and config)
-demo --install
-manager --create-db
-dar-backup --full-backup --demo
-```
-
-**What just happened?**
-- `demo --install` sets up a demo environment with test files under `/tmp`
-- `manager --create-db` initializes the archive catalog database
-- `dar-backup --full-backup --demo` creates a full backup of the demo data
-
-After each backup, `dar-backup` automatically:
-1. **Verifies** archives with `dar -t`
-2. **Restore-tests** random files byte-for-byte against source
-3. **Creates PAR2 redundancy files** for bitrot repair
-
-Schedules are managed via systemd timers (auto-generated). Point-in-Time Recovery works through `dar_manager` catalogs — no database server needed.
-
-### Cleanup after trying the demo
-
-To remove the demo directories:
-```bash
-demo --cleanup
-```
-
-This removes `/tmp/dar-backup`, `/tmp/dar-backup-conf`, and `/tmp/dar-backup-data-dirs`.
-
-To uninstall `dar-backup` completely:
-```bash
-pip uninstall dar-backup
-rm -rf ~/venv/dar-backup
-```
 
 <!-- BEGIN GENERATED VM MATRIX RESULTS -->
 
