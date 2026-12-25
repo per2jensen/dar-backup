@@ -25,6 +25,30 @@ https://github.com/per2jensen/dar-backup/blob/main/LICENSE
 - write the plan to disk before implementation
 - You MUST receive approval to start implementing an agreed upon plan
 
+# License, author, project and LICENSE note
+
+A note containing copyright, author, project link and LICENSE reference must be
+present in all scripts, config files and documentation as near the top of file as possible.
+
+The note is placed in a comment block.
+
+## Note contents
+
+```text
+SPDX-FileCopyrightText: 2021-2027 Per Jensen
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This file is part of dar-backup:
+
+https://github.com/per2jensen/dar-backup
+
+License terms and warranty disclaimer:
+https://github.com/per2jensen/dar-backup-image/blob/main/LICENSE
+
+or see the included `LICENSE` file.
+```
+
 # Required repository workflow
 
 At the start of every task in this repository, read and follow
