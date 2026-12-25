@@ -762,4 +762,5 @@ Prints command-line usage and both supervision and attachment forms.
 
 See the [Standalone Resource Monitor](resource-monitor.md) guide for output
 fields, measurement limitations, exit codes, and long-running timeout
-configuration.
+configuration. The guide also documents plotting monitor JSON files with
+`python -m dar_backup.resource_monitor_plot`.

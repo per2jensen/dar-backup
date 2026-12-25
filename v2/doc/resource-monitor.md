@@ -259,6 +259,67 @@ on normal exit, `SIGINT`, and `SIGTERM`. At one sample per second, a 16-hour run
 produces approximately 57,600 samples and a roughly 30–40 MiB pretty-printed
 JSON file.
 
+## Plotting and summarizing results
+
+`dar_backup.resource_monitor_plot` prints a compact terminal summary and saves
+a three-panel PNG from a monitor JSON document.
+
+The plotter requires Matplotlib. Matplotlib is an optional development
+dependency, not part of the normal `dar-backup` runtime dependencies, and this
+helper is not installed as a separate console command. Install Matplotlib in
+the environment that will run the plotter:
+
+```bash
+python -m pip install matplotlib
+```
+
+Run the module from either the active virtual environment or an installation
+that has Matplotlib available:
+
+```bash
+python -m dar_backup.resource_monitor_plot yearly-full-2027.json
+python -m dar_backup.resource_monitor_plot \
+  yearly-full-2027.json \
+  -o yearly-full-2027-profile.png
+```
+
+Without `-o`/`--output`, the PNG is written beside the input by replacing its
+suffix: `yearly-full-2027.json` becomes `yearly-full-2027.png`. An existing
+output PNG is overwritten. At least one complete sample is required to create
+the chart; a zero-sample document is rejected after its terminal summary is
+printed.
+
+The command prints:
+
+- target command, start time, sample count, status, exit code, and duration;
+- host RAM total, average available, minimum available, minimum percentage, and
+  the sequence containing the minimum when schema-v2 host data is present;
+- a per-tool table containing active seconds, average CPU, peak CPU,
+  CPU-seconds, and peak RSS.
+
+Unavailable metrics are shown as `N/A`.
+
+The generated chart contains three vertically aligned panels:
+
+1. Per-tool CPU usage, with `100%` representing one logical CPU.
+2. Per-tool RSS in MiB.
+3. Host `MemAvailable` in GiB, plus a dotted total-RAM reference line and an
+   annotated minimum when schema-v2 host data is present.
+
+The shared time axis uses seconds below 300 seconds, minutes from 300 seconds,
+and hours from 7,200 seconds.
+
+Schema-v1 monitor files, such as results produced before host `MemAvailable`
+was added, remain readable. Their summary omits host memory and the host-memory
+panel has no data; the CPU and RSS panels still render.
+
+If an OOM kill or other abrupt termination leaves the monitor JSON without its
+closing `samples` array and `summary`, the plotter attempts best-effort recovery
+when the file ends at a complete sample boundary, optionally followed by the
+writer's comma. Recovered output is reported as `TRUNCATED` and contains only
+the samples that were fully written. Truncation partway through a sample is
+rejected rather than filled with invented values.
+
 ## Measurement limitations
 
 - This is operational telemetry, not profiling.
