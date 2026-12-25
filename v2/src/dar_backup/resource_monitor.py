@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Standalone per-second CPU, RSS, and host memory monitor for dar-backup runs.
 
-The monitor follows one ``dar-backup`` process and its descendants, grouping
-``dar`` and ``par2`` children into separate measurements. It writes a
-pretty-printed JSON document with one sample per second, including host
-``MemAvailable``, and a final summary.
+The monitor follows either one ``dar-backup`` process or an opaque scope root
+and its descendants, grouping selected tool processes into separate
+measurements. It writes a pretty-printed JSON document with one sample per
+second, including host ``MemAvailable``, and a final summary.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ SCHEMA_VERSION = 2
 TOOL_NAME = "dar-backup-resource-monitor"
 ROOT_TOOL = "dar-backup"
 MONITORED_TOOLS = (ROOT_TOOL, "dar", "par2")
+MANAGER_TOOL = "manager"
 SAMPLE_INTERVAL_SECONDS = 1.0
 PROCESS_POLL_INTERVAL_SECONDS = 0.1
 KIB = 1024
@@ -728,27 +729,40 @@ def _collect_scoped_processes(
 def _bucket_processes(
     scoped: dict[int, ProcessSnapshot],
     root_pid: int,
+    *,
+    root_is_dar_backup: bool,
+    monitored_tools: tuple[str, ...],
 ) -> dict[str, list[ProcessSnapshot]]:
-    """Group scoped processes into the three monitored tool buckets.
+    """Group scoped processes into the selected monitored tool buckets.
 
     Args:
         scoped: Root and descendant process snapshots.
-        root_pid: Root dar-backup process identifier.
+        root_pid: Scope root process identifier.
+        root_is_dar_backup: Whether to count the root itself as ``dar-backup``.
+        monitored_tools: Tool names selected for this monitoring session.
 
     Returns:
         Mapping from monitored tool name to matching processes.
     """
     buckets: dict[str, list[ProcessSnapshot]] = {
-        tool: [] for tool in MONITORED_TOOLS
+        tool: [] for tool in monitored_tools
     }
+    selected = set(monitored_tools)
     for pid, process in scoped.items():
-        if pid == root_pid:
-            buckets[ROOT_TOOL].append(process)
-            continue
-        if process.name == "dar":
-            buckets["dar"].append(process)
+        if root_is_dar_backup and pid == root_pid:
+            tool: str | None = ROOT_TOOL
+        elif process.name == ROOT_TOOL:
+            tool = ROOT_TOOL
+        elif process.name == "dar":
+            tool = "dar"
         elif process.name in {"par2", "par2cmdline"}:
-            buckets["par2"].append(process)
+            tool = "par2"
+        elif process.name == MANAGER_TOOL:
+            tool = MANAGER_TOOL
+        else:
+            tool = None
+        if tool is not None and tool in selected:
+            buckets[tool].append(process)
     return buckets
 
 
@@ -770,7 +784,7 @@ def _sample_cpu_ticks(
     Returns:
         CPU clock-tick deltas keyed by monitored tool name.
     """
-    deltas: dict[str, int] = {tool: 0 for tool in MONITORED_TOOLS}
+    deltas: dict[str, int] = {tool: 0 for tool in buckets}
     for tool, processes in buckets.items():
         for process in processes:
             previous = previous_scoped.get(process.pid)
@@ -882,6 +896,8 @@ class _ResourceMonitor:
         clock_ticks: int,
         page_size: int,
         memory_total_kib: int,
+        monitored_tools: tuple[str, ...],
+        root_is_dar_backup: bool,
         started_at: datetime,
         started_monotonic: float,
     ) -> None:
@@ -894,6 +910,9 @@ class _ResourceMonitor:
             clock_ticks: Positive system clock ticks per second.
             page_size: Positive system memory page size in bytes.
             memory_total_kib: Positive host ``MemTotal`` in KiB.
+            monitored_tools: Non-empty tuple of tool names to collect.
+            root_is_dar_backup: Whether the root process is itself the
+                ``dar-backup`` tool rather than an opaque scope root.
             started_at: Aware UTC start time.
             started_monotonic: Monotonic start time from ``time.monotonic()``.
 
@@ -912,12 +931,23 @@ class _ResourceMonitor:
             or memory_total_kib <= 0
         ):
             raise ValueError("memory_total_kib must be a positive integer")
+        if (
+            not isinstance(monitored_tools, tuple)
+            or not monitored_tools
+            or any(not isinstance(tool, str) or not tool for tool in monitored_tools)
+            or len(set(monitored_tools)) != len(monitored_tools)
+        ):
+            raise ValueError(
+                "monitored_tools must contain unique non-empty tool names"
+            )
         self._writer = writer
         self._root_identity = root_identity
         self._previous_scoped = dict(baseline_scoped)
         self._clock_ticks = clock_ticks
         self._page_size = page_size
         self._memory_total_kib = memory_total_kib
+        self._monitored_tools = monitored_tools
+        self._root_is_dar_backup = root_is_dar_backup
         self.started_at = started_at
         self.started_monotonic = started_monotonic
         self._last_sample_monotonic = started_monotonic
@@ -931,7 +961,7 @@ class _ResourceMonitor:
         self._memory_available_weighted_kib_seconds = 0.0
         self._memory_available_weighted_duration_s = 0.0
         self._aggregates = {
-            tool: _ToolAggregate() for tool in MONITORED_TOOLS
+            tool: _ToolAggregate() for tool in monitored_tools
         }
 
     def sample_once(self, now_monotonic: float) -> bool:
@@ -969,11 +999,16 @@ class _ResourceMonitor:
 
         elapsed_s = now_monotonic - self._last_sample_monotonic
         _, memory_available_kib = _read_host_memory()
-        buckets = _bucket_processes(scoped, self._root_identity.pid)
+        buckets = _bucket_processes(
+            scoped,
+            self._root_identity.pid,
+            root_is_dar_backup=self._root_is_dar_backup,
+            monitored_tools=self._monitored_tools,
+        )
         cpu_ticks = _sample_cpu_ticks(buckets, self._previous_scoped)
         sample_tools: dict[str, dict[str, Any]] = {}
 
-        for tool in MONITORED_TOOLS:
+        for tool in self._monitored_tools:
             processes = buckets[tool]
             process_count = len(processes)
             cpu_seconds = cpu_ticks[tool] / self._clock_ticks
@@ -1113,7 +1148,7 @@ class _ResourceMonitor:
             "host_memory": self._host_memory_summary(),
             "tools": {
                 tool: _tool_summary(self._aggregates[tool], total_duration_s)
-                for tool in MONITORED_TOOLS
+                for tool in self._monitored_tools
             },
         }
         self._writer.finalize(summary)
@@ -1128,16 +1163,18 @@ def _session_metadata(
     root_start_time_ticks: int | None,
     target_command: list[str] | None,
     memory_total_kib: int,
+    monitored_tools: tuple[str, ...],
     started_at: datetime,
 ) -> dict[str, Any]:
     """Build static metadata for the measurement document.
 
     Args:
-        mode: ``attach`` or ``supervise``.
+        mode: ``attach``, ``scope``, or ``supervise``.
         root_pid: Monitored root process identifier.
         root_start_time_ticks: Root start time, or ``None`` if unavailable.
         target_command: Supervised command arguments, if any.
         memory_total_kib: Positive host ``MemTotal`` in KiB.
+        monitored_tools: Tool names selected for this monitoring session.
         started_at: Aware UTC monitoring start time.
 
     Returns:
@@ -1156,7 +1193,7 @@ def _session_metadata(
         ),
         "started_at": _utc_timestamp(started_at),
         "sample_interval_s": SAMPLE_INTERVAL_SECONDS,
-        "tools": list(MONITORED_TOOLS),
+        "tools": list(monitored_tools),
         "cpu_unit": (
             "percent of one logical CPU, averaged over each one-second "
             "sampling interval; values above 100 indicate multiple cores"
@@ -1422,12 +1459,22 @@ def _finalize_after_failure(
         )
 
 
-def _run_attach(pid: int, output: Path) -> int:
-    """Attach to an existing dar-backup PID and monitor it until it exits.
+def _run_pid_scope(
+    pid: int,
+    output: Path,
+    *,
+    scope_mode: bool,
+    monitored_tools: tuple[str, ...],
+) -> int:
+    """Monitor an existing PID and its descendants until the root exits.
 
     Args:
-        pid: Existing dar-backup process identifier.
+        pid: Existing root process identifier.
         output: Destination JSON document path.
+        scope_mode: When true, treat the root as an opaque scope and classify
+            descendants by process name. When false, the root is the
+            ``dar-backup`` process itself.
+        monitored_tools: Tool names selected for this monitoring session.
 
     Returns:
         Monitor process exit code.
@@ -1444,7 +1491,7 @@ def _run_attach(pid: int, output: Path) -> int:
         pid,
         clock_ticks,
         page_size,
-        require_dar_backup_name=True,
+        require_dar_backup_name=not scope_mode,
     )
     memory_total_kib, _ = _read_host_memory()
     target_command = _read_command_line(pid)
@@ -1458,12 +1505,14 @@ def _run_attach(pid: int, output: Path) -> int:
         )
 
     writer = _JsonDocumentWriter(output)
+    mode = "scope" if scope_mode else "attach"
     metadata = _session_metadata(
-        mode="attach",
+        mode=mode,
         root_pid=pid,
         root_start_time_ticks=root_identity.start_time_ticks,
         target_command=target_command,
         memory_total_kib=memory_total_kib,
+        monitored_tools=monitored_tools,
         started_at=started_at,
     )
     writer.begin(metadata)
@@ -1474,6 +1523,8 @@ def _run_attach(pid: int, output: Path) -> int:
         clock_ticks=clock_ticks,
         page_size=page_size,
         memory_total_kib=memory_total_kib,
+        monitored_tools=monitored_tools,
+        root_is_dar_backup=not scope_mode,
         started_at=started_at,
         started_monotonic=started_monotonic,
     )
@@ -1510,6 +1561,7 @@ def _write_empty_supervised_result(
     root_pid: int,
     target_command: list[str],
     memory_total_kib: int,
+    monitored_tools: tuple[str, ...],
     started_at: datetime,
     started_monotonic: float,
     exit_outcome: _LoopOutcome,
@@ -1521,6 +1573,7 @@ def _write_empty_supervised_result(
         root_pid: Spawned process identifier.
         target_command: Supervised command arguments.
         memory_total_kib: Positive host ``MemTotal`` in KiB.
+        monitored_tools: Tool names selected for this monitoring session.
         started_at: Aware UTC start time.
         started_monotonic: Monotonic start time.
         exit_outcome: Known target termination outcome.
@@ -1539,6 +1592,7 @@ def _write_empty_supervised_result(
         root_start_time_ticks=None,
         target_command=target_command,
         memory_total_kib=memory_total_kib,
+        monitored_tools=monitored_tools,
         started_at=started_at,
     )
     writer.begin(metadata)
@@ -1554,7 +1608,7 @@ def _write_empty_supervised_result(
         "host_memory": _empty_host_memory_summary(memory_total_kib),
         "tools": {
             tool: _empty_tool_summary()
-            for tool in MONITORED_TOOLS
+            for tool in monitored_tools
         },
     }
     writer.finalize(summary)
@@ -1565,12 +1619,17 @@ def _write_empty_supervised_result(
     return exit_outcome.exit_code
 
 
-def _run_supervised(command: list[str], output: Path) -> int:
+def _run_supervised(
+    command: list[str],
+    output: Path,
+    monitored_tools: tuple[str, ...],
+) -> int:
     """Start and monitor a dar-backup command and its descendants.
 
     Args:
         command: Executable and arguments to supervise.
         output: Destination JSON document path.
+        monitored_tools: Tool names selected for this monitoring session.
 
     Returns:
         Target exit code, or ``128 + signal`` when the target was signalled.
@@ -1619,6 +1678,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
                     root_pid=process.pid,
                     target_command=list(command),
                     memory_total_kib=memory_total_kib,
+                    monitored_tools=monitored_tools,
                     started_at=started_at,
                     started_monotonic=started_monotonic,
                     exit_outcome=exit_outcome,
@@ -1635,6 +1695,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
                     root_pid=process.pid,
                     target_command=list(command),
                     memory_total_kib=memory_total_kib,
+                    monitored_tools=monitored_tools,
                     started_at=started_at,
                     started_monotonic=started_monotonic,
                     exit_outcome=exit_outcome,
@@ -1650,6 +1711,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
             root_start_time_ticks=root_identity.start_time_ticks,
             target_command=list(command),
             memory_total_kib=memory_total_kib,
+            monitored_tools=monitored_tools,
             started_at=started_at,
         )
         writer.begin(metadata)
@@ -1660,6 +1722,8 @@ def _run_supervised(command: list[str], output: Path) -> int:
             clock_ticks=clock_ticks,
             page_size=page_size,
             memory_total_kib=memory_total_kib,
+            monitored_tools=monitored_tools,
+            root_is_dar_backup=True,
             started_at=started_at,
             started_monotonic=started_monotonic,
         )
@@ -1722,6 +1786,23 @@ def _positive_pid_argument(value: str) -> int:
     return parsed
 
 
+def _selected_tools(include_manager: bool) -> tuple[str, ...]:
+    """Return the ordered tool set selected by CLI options.
+
+    Args:
+        include_manager: Whether to add the optional ``manager`` tool.
+
+    Returns:
+        Tuple of monitored tool names.
+
+    Raises:
+        None.
+    """
+    if include_manager:
+        return (*MONITORED_TOOLS, MANAGER_TOOL)
+    return MONITORED_TOOLS
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the resource monitor command-line parser.
 
@@ -1733,16 +1814,18 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
         usage=(
             f"{TOOL_NAME} --output FILE --pid PID\n"
+            f"       {TOOL_NAME} --output FILE --scope-pid PID\n"
             f"       {TOOL_NAME} --output FILE -- COMMAND [ARGS ...]"
         ),
         description=(
-            "Measure one-second CPU and RSS usage for dar-backup, dar, and par2."
+            "Measure one-second CPU, RSS, and host memory usage for "
+            "dar-backup, dar, par2, and optionally manager."
         ),
         epilog=(
             "Exit codes: 0 = monitoring and target succeeded, 1 = monitoring "
             "or startup failed, 2 = invalid arguments; in supervise mode, a "
             "nonzero target exit code is returned unchanged. Interactive "
-            "attach-mode interruption returns 128 plus the signal number."
+            "PID-following mode interruption returns 128 plus the signal number."
         ),
     )
     parser.add_argument(
@@ -1750,6 +1833,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_pid_argument,
         metavar="PID",
         help="Attach to an existing dar-backup process.",
+    )
+    parser.add_argument(
+        "--scope-pid",
+        type=_positive_pid_argument,
+        metavar="PID",
+        help=(
+            "Follow an existing orchestrator PID and classify selected tool "
+            "descendants by process name."
+        ),
+    )
+    parser.add_argument(
+        "--include-manager",
+        action="store_true",
+        help="Also collect resource usage for the manager command.",
     )
     parser.add_argument(
         "--output",
@@ -1791,7 +1888,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         argv: Optional argument sequence. Defaults to ``sys.argv[1:]``.
 
     Returns:
-        Parsed namespace containing ``pid``, ``output``, and ``command``.
+        Parsed namespace containing target selection, output, command, and
+        optional manager selection.
 
     Raises:
         SystemExit: For ``--help``, ``--version``, or invalid arguments.
@@ -1801,10 +1899,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = build_parser()
     args = parser.parse_args(monitor_argv)
 
-    if args.pid is not None and command:
-        parser.error("--pid and -- COMMAND are mutually exclusive")
-    if args.pid is None and not command:
-        parser.error("either --pid PID or -- COMMAND is required")
+    selector_count = (
+        int(args.pid is not None)
+        + int(args.scope_pid is not None)
+        + int(bool(command))
+    )
+    if selector_count > 1:
+        parser.error(
+            "--pid, --scope-pid, and -- COMMAND are mutually exclusive"
+        )
+    if selector_count == 0:
+        parser.error(
+            "either --pid PID, --scope-pid PID, or -- COMMAND is required"
+        )
     if command and not command[0]:
         parser.error("command after -- must not be empty")
     args.command = command
@@ -1827,9 +1934,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         _require_linux_proc()
+        monitored_tools = _selected_tools(args.include_manager)
         if args.pid is not None:
-            return _run_attach(args.pid, args.output)
-        return _run_supervised(args.command, args.output)
+            return _run_pid_scope(
+                args.pid,
+                args.output,
+                scope_mode=False,
+                monitored_tools=monitored_tools,
+            )
+        if args.scope_pid is not None:
+            return _run_pid_scope(
+                args.scope_pid,
+                args.output,
+                scope_mode=True,
+                monitored_tools=monitored_tools,
+            )
+        return _run_supervised(
+            args.command,
+            args.output,
+            monitored_tools=monitored_tools,
+        )
     except (OSError, ResourceMonitorError, ValueError) as exc:
         _LOGGER.error(  # noqa: TRY400 -- expected CLI failure, not a traceback
             "Resource monitoring failed: %s",

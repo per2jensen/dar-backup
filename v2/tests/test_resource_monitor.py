@@ -97,6 +97,74 @@ if __name__ == "__main__":
     raise SystemExit(main())
 """
 
+_HARNESS_SCRIPT = """\
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target-script", required=True, type=Path)
+    parser.add_argument("--seconds", type=float, default=4.2)
+    parser.add_argument("--child-seconds", type=float, default=3.6)
+    parser.add_argument("--ready-dir", required=True, type=Path)
+    parser.add_argument("--no-manager", action="store_true")
+    args = parser.parse_args()
+
+    Path("/proc/self/comm").write_text("large-scale-harness", encoding="ascii")
+    args.ready_dir.mkdir(parents=True, exist_ok=True)
+    child_processes = []
+
+    def spawn(role: str, *, spawn_children: bool = False) -> None:
+        command = [
+            sys.executable,
+            str(args.target_script),
+            "--role",
+            role,
+            "--seconds",
+            str(args.child_seconds if spawn_children else args.seconds),
+            "--memory-mib",
+            "3",
+            "--ready-dir",
+            str(args.ready_dir),
+        ]
+        if spawn_children:
+            command.extend(
+                [
+                    "--children",
+                    "--child-seconds",
+                    str(args.child_seconds),
+                    "--child-memory-mib",
+                    "3",
+                ]
+            )
+        child_processes.append(subprocess.Popen(command))
+
+    spawn("dar-backup", spawn_children=True)
+    spawn("dar")
+    spawn("par2")
+    if not args.no_manager:
+        spawn("manager")
+
+    ready_path = args.ready_dir / f"large-scale-harness-{os.getpid()}.ready"
+    ready_path.write_text(str(os.getpid()), encoding="ascii")
+
+    deadline = time.monotonic() + args.seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+    for child in child_processes:
+        child.wait()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+"""
+
 
 def _monitor_environment() -> dict[str, str]:
     """Create an environment that imports the repository source tree.
@@ -167,6 +235,20 @@ def _write_target_helper(tmp_path: Path) -> Path:
     """
     helper = tmp_path / "resource_target.py"
     helper.write_text(_TARGET_SCRIPT, encoding="utf-8")
+    return helper
+
+
+def _write_harness_helper(tmp_path: Path) -> Path:
+    """Write the orchestrator helper used by process-scope tests.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+
+    Returns:
+        Path to the harness helper script.
+    """
+    helper = tmp_path / "resource_harness.py"
+    helper.write_text(_HARNESS_SCRIPT, encoding="utf-8")
     return helper
 
 
@@ -374,6 +456,96 @@ def test_attach_measures_target_and_excludes_unrelated_process(
         assert document["summary"]["tools"]["par2"]["peak_rss_mib"] >= 6.0
     finally:
         _terminate_process(target)
+        _terminate_process(unrelated)
+
+
+@pytest.mark.parametrize("include_manager", [False, True])
+def test_scope_pid_measures_tree_and_excludes_root_and_unrelated_process(
+    tmp_path: Path,
+    include_manager: bool,
+) -> None:
+    """Scope mode captures tool descendants and excludes unrelated jobs.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+        include_manager: Whether to request optional manager collection.
+    """
+    target_helper = _write_target_helper(tmp_path)
+    harness_helper = _write_harness_helper(tmp_path)
+    environment = _monitor_environment()
+    unrelated_ready = tmp_path / "unrelated-ready"
+    harness_ready = tmp_path / "harness-ready"
+    output = tmp_path / "scope.json"
+
+    # An unrelated par2 outside the harness tree must never inflate par2 counts.
+    unrelated = subprocess.Popen(
+        [
+            sys.executable,
+            str(target_helper),
+            "--role",
+            "par2",
+            "--seconds",
+            "7",
+            "--memory-mib",
+            "2",
+            "--ready-dir",
+            str(unrelated_ready),
+        ],
+        env=environment,
+    )
+    harness_command = [
+        sys.executable,
+        str(harness_helper),
+        "--target-script",
+        str(target_helper),
+        "--ready-dir",
+        str(harness_ready),
+    ]
+    if not include_manager:
+        harness_command.append("--no-manager")
+    harness = subprocess.Popen(harness_command, env=environment)
+    try:
+        _wait_for_ready_files(unrelated_ready, minimum_count=1)
+        expected_markers = 7 if include_manager else 6
+        _wait_for_ready_files(harness_ready, minimum_count=expected_markers)
+
+        monitor_arguments = [
+            "--scope-pid",
+            str(harness.pid),
+            "--output",
+            str(output),
+        ]
+        if include_manager:
+            monitor_arguments.append("--include-manager")
+        result = _run_monitor(monitor_arguments)
+
+        assert result.returncode == 0, result.stderr
+        document = json.loads(output.read_text(encoding="utf-8"))
+        expected_tools = ["dar-backup", "dar", "par2"]
+        if include_manager:
+            expected_tools.append("manager")
+        assert document["metadata"]["mode"] == "scope"
+        assert document["metadata"]["tools"] == expected_tools
+        assert list(document["summary"]["tools"]) == expected_tools
+        assert document["metadata"]["root_pid"] == harness.pid
+        assert document["summary"]["sample_count"] >= 2
+
+        max_counts = {
+            tool: max(
+                sample["tools"][tool]["process_count"]
+                for sample in document["samples"]
+            )
+            for tool in expected_tools
+        }
+        assert max_counts["dar-backup"] == 1
+        assert max_counts["dar"] == 2
+        assert max_counts["par2"] == 2
+        if include_manager:
+            assert max_counts["manager"] == 1
+        else:
+            assert "manager" not in document["summary"]["tools"]
+    finally:
+        _terminate_process(harness)
         _terminate_process(unrelated)
 
 
@@ -647,7 +819,7 @@ def test_supervise_quick_exit_writes_valid_empty_document(
 
 
 def test_cli_missing_target_reports_usage_error(tmp_path: Path) -> None:
-    """The CLI requires either --pid or a supervised command after --.
+    """The CLI requires a PID scope or a supervised command after --.
 
     Args:
         tmp_path: Isolated pytest temporary directory.
@@ -657,7 +829,60 @@ def test_cli_missing_target_reports_usage_error(tmp_path: Path) -> None:
     result = _run_monitor(["--output", str(output)])
 
     assert result.returncode == 2
-    assert "either --pid PID or -- COMMAND is required" in result.stderr
+    assert (
+        "either --pid PID, --scope-pid PID, or -- COMMAND is required"
+        in result.stderr
+    )
+    assert not output.exists()
+
+
+def test_cli_conflicting_pid_selectors_report_usage_error(
+    tmp_path: Path,
+) -> None:
+    """Reject simultaneous --pid and --scope-pid selectors.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+    """
+    output = tmp_path / "unused.json"
+
+    result = _run_monitor(
+        [
+            "--pid",
+            "123",
+            "--scope-pid",
+            "456",
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert result.returncode == 2
+    assert "mutually exclusive" in result.stderr
+    assert not output.exists()
+
+
+def test_scope_missing_pid_reports_error_and_creates_no_file(
+    tmp_path: Path,
+) -> None:
+    """Reject a nonexistent process-tree scope PID.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+    """
+    output = tmp_path / "missing-scope.json"
+
+    result = _run_monitor(
+        [
+            "--scope-pid",
+            "999999999",
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert result.returncode == 1
+    assert "does not exist" in result.stderr
     assert not output.exists()
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -186,3 +187,37 @@ def test_large_scale_preflight_non_editable_install_reports_error(
 
     assert result.returncode == 1
     assert "ERROR: dar-backup is not installed in editable mode" in result.stdout
+
+
+@pytest.mark.component
+def test_large_scale_script_uses_resource_monitor_without_ps_sampler() -> None:
+    """Verify the harness uses process-scoped resource monitoring."""
+    source = SCRIPT_PATH.read_text(encoding="utf-8")
+
+    assert "start_resource_monitor()" in source
+    assert "stop_resource_monitor" in source
+    assert "--scope-pid" in source
+    assert "--include-manager" in source
+    assert 'RESOURCE_JSON="${RESULTS_DIR}/resource-${DATESTAMP}.json"' in source
+    assert "--format record" in source
+    assert '"schema_version": 3' in source
+    assert "RSS_LOGFILE" not in source
+    assert "RSS_MONITOR_PID" not in source
+    assert "calc_max_rss" not in source
+    assert "ps -eo" not in source
+
+
+@pytest.mark.component
+def test_large_scale_script_passes_bash_syntax_check() -> None:
+    """Verify the modified shell harness parses without syntax errors."""
+    bash_path = shutil.which("bash")
+    assert bash_path is not None
+    result = subprocess.run(  # noqa: S603 -- repository-controlled syntax check
+        [bash_path, "-n", str(SCRIPT_PATH)],
+        cwd=REPOSITORY_DIR,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr

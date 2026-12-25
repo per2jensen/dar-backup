@@ -32,7 +32,7 @@ KEEP=0                                              # --keep: when 1, RUN_DIR is
 SMOKETEST=0                                         # --smoketest: when 1, skips mirroring this run's JSONL record into the tracked repo history file
 PREFLIGHT_ONLY=0                                    # --preflight-only: validate prerequisites and exit before creating run data
 TIMEOUT=86400                                       # --timeout: COMMAND_TIMEOUT_SECS written into the generated config (dar/par2/manager command timeout, seconds)
-SCRIPT_VERSION="11"                                 # Bumped whenever this script's behavior changes in a way worth tracking alongside JSONL history
+SCRIPT_VERSION="12"                                 # Bumped whenever this script's behavior changes in a way worth tracking alongside JSONL history
 MIN_FREE_MULTIPLIER=2                               # --min-free-multiplier: required free space under BASE_DIR, as a multiple of the estimated source data size
 BACKUP_ROOT="/data"                                 # --backup-root: the -R this run's --definition must use; DIFF_PRIMER_DIR is rebased under it instead of assuming -R is "/"
 DIFF_PRIMER_DIR=""                                  # Set below to "${BASE_DIR}/diff-primer"; synthetic data mutated at each phase to exercise DIFF/INCR/restore logic
@@ -196,10 +196,11 @@ for line in lines:
 # ── directory layout ─────────────────────────────────────────────────────────
 # Note the split: RUN_DIR (backups/par2/restore/backup.d) is deleted by cleanup()
 # unless --keep is given. RESULTS_DIR (and everything under it — LOGFILE, SUMMARY,
-# METRICS_DB, the JSONL history) is NOT under RUN_DIR and always survives — so a
-# run's transcript/log outlives the run, but the actual archives do not unless
-# --keep was used. This is exactly why print_run_variables() below matters: even
-# without --keep, you at least always know what RUN_DIR *was*.
+# METRICS_DB, RESOURCE_JSON, the JSONL history) is NOT under RUN_DIR and always
+# survives — so a run's transcript/log/timeline outlives the run, but the actual
+# archives do not unless --keep was used. This is exactly why
+# print_run_variables() below matters: even without --keep, you at least always
+# know what RUN_DIR *was*.
 RUN_DIR="${BASE_DIR}/runs/${DATESTAMP}"             # This run's private working directory; wiped by cleanup() unless --keep
 BACKUP_DIR="${RUN_DIR}/backups"                     # Where the FULL/DIFF/INCR .dar slices are written — gone after the run unless --keep
 PAR2_DIR="${RUN_DIR}/par2"                          # Where PAR2 redundancy files + manifest are written — gone after the run unless --keep
@@ -211,7 +212,7 @@ LOGFILE="${RESULTS_DIR}/large-scale-test-${DATESTAMP}.dar-backup.log"  # dar-bac
 SUMMARY="${RESULTS_DIR}/summary-${DATESTAMP}.txt"   # Full tee'd transcript of this script's own output, including this variable dump (persists)
 CONFIG_FILE="${RUN_DIR}/dar-backup.conf"            # Generated dar-backup.conf for this run — gone after the run unless --keep
 DARRC="${RUN_DIR}/.darrc"                           # Copied/generated .darrc for this run — gone after the run unless --keep
-RSS_LOGFILE="${RUN_DIR}/rss.log"                    # Raw per-process RSS samples written by start_rss_monitor — gone after the run unless --keep
+RESOURCE_JSON="${RESULTS_DIR}/resource-${DATESTAMP}.json"  # Per-second CPU/RSS/host-memory timeline from dar-backup-resource-monitor (persists)
 DIFF_PRIMER_DIR="${BASE_DIR}/diff-primer"           # NOT under RUN_DIR — reused/reset by create_diff_primer() at the start of every run
 
 mkdir -p "$BACKUP_DIR" "$PAR2_DIR" "$RESTORE_DIR" "$BACKUP_D_DIR" "$RESULTS_DIR" "$DIFF_PRIMER_DIR"
@@ -227,7 +228,7 @@ RUN_VARIABLES=(
     DAR_BACKUP_VERSION GIT_COMMIT REPO_DIR DAR_VERSION PAR2_VERSION
     PYTHON_VERSION OS_DESC KERNEL
     RUN_DIR BACKUP_DIR PAR2_DIR RESTORE_DIR BACKUP_D_DIR
-    RESULTS_DIR METRICS_DB LOGFILE SUMMARY CONFIG_FILE DARRC RSS_LOGFILE
+    RESULTS_DIR METRICS_DB LOGFILE SUMMARY CONFIG_FILE DARRC RESOURCE_JSON
     DIFF_PRIMER_DIR
 )
 
@@ -243,33 +244,40 @@ print_run_variables() {
 exec > >(tee "$SUMMARY") 2>&1
 
 
-# ── RSS monitor ──────────────────────────────────────────────────────────────
-RSS_MONITOR_PID=""
-stop_rss_monitor() {
-    if [[ -n "${RSS_MONITOR_PID:-}" ]]; then
-        kill "$RSS_MONITOR_PID" 2>/dev/null || true
-        wait "$RSS_MONITOR_PID" 2>/dev/null || true
-        RSS_MONITOR_PID=""
+# ── resource monitor ─────────────────────────────────────────────────────────
+# Follow this harness's own process tree. This captures every direct dar, par2,
+# and manager check as well as the dar-backup phases and their descendants,
+# without seeing unrelated backup jobs elsewhere on the host.
+RESOURCE_MONITOR_PID=""
+stop_resource_monitor() {
+    local monitor_pid="${RESOURCE_MONITOR_PID:-}"
+    if [[ -n "$monitor_pid" ]]; then
+        kill -TERM "$monitor_pid" 2>/dev/null || true
+        wait "$monitor_pid" 2>/dev/null || true
+        RESOURCE_MONITOR_PID=""
     fi
 }
-start_rss_monitor() {
-    # System-wide scan by command name rather than walking the process tree a fixed
-    # two levels deep — simpler, and not blind to a descendant one level deeper than
-    # that (e.g. if dar or par2 ever forks an extra level). On a dedicated test run
-    # there's no realistic risk of an unrelated same-named process polluting the sample.
-    (
-        while true; do
-            while read -r pid cmd rss vsz; do
-                [[ -z "$pid" ]] && continue
-                if [[ "$cmd" =~ ^(dar|dar-backup|par2|manager)$ ]]; then
-                    [[ "$rss" -gt 0 ]] && printf '%s pid=%-6s rss=%-8s kB peak=%-8s kB cmd=%s\n' \
-                        "$(date '+%H:%M:%S')" "$pid" "$rss" "$vsz" "$cmd"
-                fi
-            done < <(ps -eo pid=,comm=,rss=,vsize= 2>/dev/null)
-            sleep 0.5
-        done
-    ) >> "${RSS_LOGFILE:-/dev/null}" 2>/dev/null &
-    RSS_MONITOR_PID=$!
+start_resource_monitor() {
+    python3 -m dar_backup.resource_monitor \
+        --scope-pid "$$" \
+        --include-manager \
+        --output "$RESOURCE_JSON" >> "$LOGFILE" 2>&1 &
+    RESOURCE_MONITOR_PID=$!
+
+    local attempt
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        if [[ -s "$RESOURCE_JSON" ]]; then
+            return 0
+        fi
+        if ! kill -0 "$RESOURCE_MONITOR_PID" 2>/dev/null; then
+            RESOURCE_MONITOR_PID=""
+            echo "ERROR: resource monitor failed to start; see ${LOGFILE}" >&2
+            exit 1
+        fi
+        sleep 0.1
+    done
+    echo "ERROR: resource monitor did not become ready; see ${LOGFILE}" >&2
+    exit 1
 }
 
 write_config() {
@@ -498,7 +506,7 @@ find_archive_base() {
         --backup-type "$backup_type"
 }
 
-cleanup() { stop_rss_monitor; [[ $KEEP -eq 0 ]] && rm -rf "$RUN_DIR" || info "Keeping run directory: $RUN_DIR"; }
+cleanup() { stop_resource_monitor; [[ $KEEP -eq 0 ]] && rm -rf "$RUN_DIR" || info "Keeping run directory: $RUN_DIR"; }
 
 trap cleanup EXIT
 
@@ -512,7 +520,7 @@ print_run_variables
 full_elapsed=0; diff_elapsed=0; incr_elapsed=0
 FULL_BASE=""; DIFF_BASE=""; INCR_BASE=""; FULL_SLICES=0
 
-write_config; create_diff_primer; write_backup_def; check_disk_space; write_darrc; init_manager_db; start_rss_monitor
+write_config; create_diff_primer; write_backup_def; check_disk_space; write_darrc; init_manager_db; start_resource_monitor
 
 # ── PHASE 1 ──
 banner "Phase 1 — FULL backup"
@@ -631,30 +639,15 @@ verify_primer_checksums
 # ── SUMMARY ───────────────────────────────────────────────────────────────────
 banner "Summary"
 
-stop_rss_monitor
+stop_resource_monitor
 
-calc_max_rss() {
-    local target_cmd="$1"
-    local log_path="${RSS_LOGFILE:-}"
-    
-    if [[ -n "$log_path" && -f "$log_path" ]]; then
-        awk -v target="cmd=$target_cmd" '
-            $7 == target {
-                split($3, rss_val, "=");
-                if (rss_val[2] > max) max = rss_val[2] 
-            } 
-            END { if (max > 0) printf "%.1f MB", max / 1024; else print "N/A" }
-        ' "$log_path"
-    else
-        echo "N/A"
-    fi
-}
-
-# Use the precise binary names matching the output of cmd= in rss.log
-MAX_DAR_BACKUP=$(calc_max_rss "dar-backup")
-MAX_DAR=$(calc_max_rss "dar")
-MAX_PAR2=$(calc_max_rss "par2")
-MAX_MANAGER=$(calc_max_rss "manager")
+RESOURCE_RECORD_JSON="{}"
+if ! RESOURCE_RECORD_JSON=$(python3 "${SCRIPT_DIR}/large_scale_resource.py" \
+        --resource-json "$RESOURCE_JSON" \
+        --format record); then
+    RESOURCE_RECORD_JSON="{}"
+    echo "WARNING: resource summary unavailable; see ${LOGFILE}" >&2
+fi
 
 # Fixed disk analyzer helper: avoids pipe failures if globs don't match files
 calc_slice_size() {
@@ -684,11 +677,12 @@ echo -e "dar-backup test pass: ${DATESTAMP:-}"
 echo -e "FULL elapsed: ${full_elapsed:-0}s (~${FULL_SIZE})"
 echo -e "DIFF elapsed: ${diff_elapsed:-0}s (~${DIFF_SIZE})"
 echo -e "INCR elapsed: ${incr_elapsed:-0}s (~${INCR_SIZE})"
-echo -e "Peak Engine Memory Consumption:"
-echo -e "  ├── dar-backup : ${MAX_DAR_BACKUP}"
-echo -e "  ├── dar backend: ${MAX_DAR}"
-echo -e "  ├── par2 engine: ${MAX_PAR2}"
-echo -e "  └── db manager : ${MAX_MANAGER}"
+if [[ "$RESOURCE_RECORD_JSON" != "{}" ]]; then
+    python3 "${SCRIPT_DIR}/large_scale_resource.py" \
+        --resource-json "$RESOURCE_JSON" \
+        --format summary || echo "WARNING: could not render resource summary" >&2
+fi
+echo -e "Resource JSON: ${RESOURCE_JSON}"
 echo -e "Failures:      ${FAILURES:-0}"
 
 # ── Structured JSON record ────────────────────────────────────────────────────
@@ -696,14 +690,10 @@ echo -e "Failures:      ${FAILURES:-0}"
 # Python handles all JSON serialisation so version strings with special characters
 # are encoded safely without manual escaping.
 write_json_record() {
-    local full_gb diff_gb incr_gb db_mb dar_mb_val p2_mb mgr_mb
+    local full_gb diff_gb incr_gb
     full_gb=$(awk '{print $1}' <<< "${FULL_SIZE:-0}")
     diff_gb=$(awk '{print $1}' <<< "${DIFF_SIZE:-0}")
     incr_gb=$(awk '{print $1}' <<< "${INCR_SIZE:-0}")
-    db_mb=$(awk  '{print $1}' <<< "${MAX_DAR_BACKUP:-N/A}")
-    dar_mb_val=$(awk '{print $1}' <<< "${MAX_DAR:-N/A}")
-    p2_mb=$(awk  '{print $1}' <<< "${MAX_PAR2:-N/A}")
-    mgr_mb=$(awk '{print $1}' <<< "${MAX_MANAGER:-N/A}")
 
     # --smoketest never mirrors into the tracked repo history file: a fast, tiny
     # synthetic run would otherwise sit alongside real multi-hour/116GB runs and
@@ -729,10 +719,8 @@ write_json_record() {
     LST_DIFF_GB="${diff_gb:-0}" \
     LST_INCR_ELAPSED="${incr_elapsed:-0}" \
     LST_INCR_GB="${incr_gb:-0}" \
-    LST_DB_MB="${db_mb}" \
-    LST_DAR_MB="${dar_mb_val}" \
-    LST_PAR2_MB="${p2_mb}" \
-    LST_MGR_MB="${mgr_mb}" \
+    LST_RESOURCE_RECORD="${RESOURCE_RECORD_JSON:-}" \
+    LST_RESOURCE_JSON="${RESOURCE_JSON}" \
     LST_FAILURES="${FAILURES:-0}" \
     LST_RESULTS_DIR="${RESULTS_DIR}" \
     LST_REPO_DIR="${effective_repo_dir}" \
@@ -747,8 +735,27 @@ def to_float(s: str) -> float | None:
         return None
 
 e = os.environ
+try:
+    resource_bundle = json.loads(e.get("LST_RESOURCE_RECORD", "{}"))
+except json.JSONDecodeError:
+    resource_bundle = {}
+if not isinstance(resource_bundle, dict):
+    resource_bundle = {}
+resource_record = resource_bundle.get("resource_metrics", {})
+if not isinstance(resource_record, dict):
+    resource_record = {}
+raw_memory_mb = resource_bundle.get("memory_mb", {})
+if not isinstance(raw_memory_mb, dict):
+    raw_memory_mb = {}
+
+def memory_peak(tool: str) -> float | int | None:
+    value = raw_memory_mb.get(tool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
 record = {
-    "schema_version": 2,
+    "schema_version": 3,
     "datestamp":          e["LST_DATESTAMP"],
     "date":               e["LST_DATE"],
     "git_commit":         e["LST_GIT_COMMIT"],
@@ -765,11 +772,13 @@ record = {
     "incr_elapsed_s":     int(e["LST_INCR_ELAPSED"]),
     "incr_size_gb":       to_float(e["LST_INCR_GB"]),
     "memory_mb": {
-        "dar_backup": to_float(e["LST_DB_MB"]),
-        "dar":        to_float(e["LST_DAR_MB"]),
-        "par2":       to_float(e["LST_PAR2_MB"]),
-        "manager":    to_float(e["LST_MGR_MB"]),
+        "dar_backup": memory_peak("dar_backup"),
+        "dar":        memory_peak("dar"),
+        "par2":       memory_peak("par2"),
+        "manager":    memory_peak("manager"),
     },
+    "resource_metrics": resource_record,
+    "resource_report_file": Path(e["LST_RESOURCE_JSON"]).name,
     "failures": int(e["LST_FAILURES"]),
     "passed":   int(e["LST_FAILURES"]) == 0,
 }

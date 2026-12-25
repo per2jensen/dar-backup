@@ -723,10 +723,14 @@ Selects the initial bundled dashboard page. `overview` opens the backup overview
 
 `dar-backup-resource-monitor` measures one-second CPU and RSS usage for
 `dar-backup`, `dar`, and `par2`, plus host `MemAvailable`, either by supervising
-a new command or by attaching to an existing `dar-backup` PID.
+a new command, attaching to an existing `dar-backup` PID, or following an
+orchestrator process tree. `--include-manager` adds the optional `manager`
+tool.
 
 ```bash
 --pid PID          Attach to an existing dar-backup process.
+--scope-pid PID    Follow an orchestrator PID and classify selected tool descendants.
+--include-manager  Also collect resource usage for the manager command.
 --output FILE      Write pretty-printed measurements to FILE; must not exist.
 --version          Print the installed dar-backup version and exit.
 -h, --help         Show command-line help and exit.
@@ -746,6 +750,18 @@ Attaches to an existing `dar-backup` process and follows its descendants until
 the root process exits. The PID must belong to `dar-backup`, not to a `dar` or
 `par2` child. Measurements begin at attachment.
 
+#### `--scope-pid <PID>`
+
+Follows an existing wrapper, scheduler, or test-harness process tree. The root
+is not counted unless its own process name matches a selected tool. Matching
+descendants are classified by process name, while unrelated same-named
+processes outside the tree are excluded.
+
+#### `--include-manager`
+
+Adds `manager` to the collected tools. The default tool set remains
+`dar-backup`, `dar`, and `par2`.
+
 #### `--output <FILE>`
 
 Writes a streaming, pretty-printed JSON document containing metadata,
@@ -758,7 +774,7 @@ measurement.
 
 #### `-h`, `--help`
 
-Prints command-line usage and both supervision and attachment forms.
+Prints command-line usage and the supervision, attachment, and scope forms.
 
 See the [Standalone Resource Monitor](resource-monitor.md) guide for output
 fields, measurement limitations, exit codes, and long-running timeout

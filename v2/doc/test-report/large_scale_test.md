@@ -3,7 +3,22 @@
 
 This file documents runs of `[v2/scripts/large_scale_test.sh](https://github.com/per2jensen/dar-backup/blob/main/v2/scripts/large_scale_test.sh)`.
 
-The summary shows size of FULL and DIFF + max memory consumption of various programs.
+The summary shows FULL/DIFF/INCR elapsed time and archive sizes, plus average
+and peak CPU, peak RSS, and host-memory evidence for `dar-backup`, `dar`,
+`par2`, and `manager`.
+
+Resource collection uses `dar-backup-resource-monitor --scope-pid <harness>`
+with `--include-manager`. It follows this harness's own descendant tree, so
+unrelated scheduled `dar-backup` jobs cannot pollute the measurements. The
+complete one-second CPU, RSS, and `MemAvailable` timeline is retained beside
+the other results as:
+
+```text
+${RESULTS_DIR}/resource-${DATESTAMP}.json
+```
+
+Historical rows before schema v3 contain peak RSS from the former shell
+sampler; they remain readable, but did not include CPU or host-memory data.
 
 Each backup phase's archive is located by finding the unique first slice matching
 `<definition>_<FULL|DIFF|INCR>_<YYYY-MM-DD>.1.dar` in the run's private backup

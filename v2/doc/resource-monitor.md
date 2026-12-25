@@ -3,12 +3,14 @@
 Back to [README](../../README.md)
 
 `dar-backup-resource-monitor` records one-second CPU and memory measurements
-for a `dar-backup` run. It follows the selected `dar-backup` process and its
-descendants, reporting separate measurements for:
+for a `dar-backup` run or an orchestrating process tree. It normally reports
+separate measurements for:
 
 - `dar-backup`
 - `dar`
 - `par2`
+
+`manager` can optionally be included with `--include-manager`.
 
 The command is installed with the `dar-backup` Python package and requires
 Linux `/proc`. It has no additional runtime dependencies and does not read the
@@ -21,6 +23,7 @@ dar-backup configuration or metrics database.
 | Managed by a systemd service | Attach using the service's `MainPID` |
 | Already running manually | Inspect `pgrep -a -x dar-backup`, confirm the PID, then attach |
 | Starting it manually from a shell | Launch the backup in the background, capture `$!`, and attach |
+| A wrapper or test harness invokes several commands | Attach to the orchestrator with `--scope-pid` |
 | You want one command to cover the complete target lifetime | Supervise the command after `--` |
 
 For production backups, attach mode keeps the monitor outside the execution and
@@ -156,6 +159,32 @@ exit status. Interrupting the foreground monitor finalizes its JSON without
 sending that interruption to the background backup. If the backup exits before
 the monitor attaches, monitoring fails because there is no live PID left to
 measure.
+
+### Attach to an orchestrating script
+
+`--scope-pid` follows an existing wrapper, scheduler, or test-harness process
+without requiring that root process itself to be `dar-backup`:
+
+```bash
+dar-backup-resource-monitor \
+  --scope-pid 12345 \
+  --include-manager \
+  --output orchestration-resource.json
+```
+
+The scope root is used only to identify the descendant tree. It is not counted
+unless its own process name matches one of the selected tools. Descendants
+whose process names match `dar-backup`, `dar`, `par2`, or—when
+`--include-manager` is supplied—`manager` are collected. Commands in unrelated
+process trees are excluded even when they have the same names.
+
+This mode is useful when one script invokes multiple `dar-backup` jobs and
+direct `dar`, `par2`, or `manager` checks. The monitor stops when the scope root
+exits or when the monitor receives `SIGINT`/`SIGTERM`; signalling the monitor
+does not signal the scope root.
+
+Normal `--pid` attachment retains stricter validation: the supplied PID must
+itself be the `dar-backup` process.
 
 ## Output
 
@@ -333,7 +362,7 @@ rejected rather than filled with invented values.
 - Summed RSS can count shared memory pages in more than one process.
 - Only the selected root process tree is included, so unrelated concurrent
   `dar-backup` jobs and their `dar` or `par2` children do not affect the result.
-- The `manager` command is not included in this monitor's three-tool scope.
+- The `manager` command is excluded unless `--include-manager` is supplied.
 
 ## Long FULL backups and `COMMAND_TIMEOUT_SECS`
 
