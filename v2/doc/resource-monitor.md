@@ -166,7 +166,7 @@ The document is a single pretty-printed JSON object containing:
 
 ```text
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "metadata": { ... },
   "samples": [ ... ],
   "summary": { ... }
@@ -174,13 +174,34 @@ The document is a single pretty-printed JSON object containing:
 ```
 
 Each one-second sample contains the UTC timestamp, elapsed time, sampling
-window duration, and one entry per tool:
+window duration, host memory availability, and one entry per tool:
 
 ```json
 {
-  "process_count": 1,
-  "cpu_pct": 73.42,
-  "rss_mib": 28.14
+  "timestamp": "2026-12-25T07:54:44.336+00:00",
+  "elapsed_s": 2223.0,
+  "window_s": 1.0,
+  "host_memory": {
+    "mem_available_mib": 50355.45,
+    "mem_available_pct": 79.89
+  },
+  "tools": {
+    "dar-backup": {
+      "process_count": 1,
+      "cpu_pct": 0.0,
+      "rss_mib": 19.72
+    },
+    "dar": {
+      "process_count": 1,
+      "cpu_pct": 20.0,
+      "rss_mib": 36.92
+    },
+    "par2": {
+      "process_count": 0,
+      "cpu_pct": 0.0,
+      "rss_mib": 0.0
+    }
+  }
 }
 ```
 
@@ -201,9 +222,41 @@ CPU is expressed relative to one logical CPU, matching `top`: `100%` means one
 core fully occupied, while `250%` means 2.5 cores. RSS is summed across all
 matching processes at each sample and reported in 1024-based MiB.
 
+### Host memory and OOM context
+
+Each sample also includes host `MemAvailable` from Linux `/proc/meminfo`. The
+monitor converts the kernel's KiB values to 1024-based MiB and records the host
+`MemTotal` in `metadata.host_memory_total_mib`.
+
+The summary provides a `host_memory` object:
+
+| Field | Meaning |
+| --- | --- |
+| `total_mib` | Host `MemTotal` in MiB |
+| `available_start_mib` | First sampled `MemAvailable` |
+| `available_end_mib` | Last sampled `MemAvailable` |
+| `available_avg_mib` | Time-weighted average over sampled intervals |
+| `available_min_mib` | Lowest sampled `MemAvailable` |
+| `available_min_pct` | Minimum as a percentage of host `MemTotal` |
+| `available_min_sequence` | Sample sequence containing the minimum |
+| `available_min_timestamp` | UTC timestamp containing the minimum |
+
+The minimum is normally more useful than the average when investigating OOM
+events. Use `available_min_sequence` to inspect the per-tool RSS values from
+the same second.
+
+`MemAvailable` is a **host or VM-wide** estimate of memory that can be made
+available without swapping, including reclaimable page cache. It is not a
+per-tool value and does not replace RSS. It also does not expose cgroup limits,
+cgroup OOM events, memory pressure stall information, or `systemd-oomd`
+decisions. A backup can therefore be killed by a cgroup limit or
+`systemd-oomd` while host `MemAvailable` remains high. If the minimum host
+availability stayed healthy during a failed backup, inspect the relevant
+cgroup and `systemd-oomd` logs instead.
+
 The monitor flushes every sample as it is collected and finalizes the document
 on normal exit, `SIGINT`, and `SIGTERM`. At one sample per second, a 16-hour run
-produces approximately 57,600 samples and a roughly 20–40 MiB pretty-printed
+produces approximately 57,600 samples and a roughly 30–40 MiB pretty-printed
 JSON file.
 
 ## Measurement limitations
@@ -214,6 +267,8 @@ JSON file.
   spike.
 - RSS is sampled at the end of each interval; a short intra-second allocation
   spike can be missed.
+- `MemAvailable` is sampled once per second and can miss a very short drop; it
+  reports host pressure and cannot identify cgroup or `systemd-oomd` kills.
 - Summed RSS can count shared memory pages in more than one process.
 - Only the selected root process tree is included, so unrelated concurrent
   `dar-backup` jobs and their `dar` or `par2` children do not affect the result.

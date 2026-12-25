@@ -246,10 +246,13 @@ def test_supervise_measures_descendants_when_target_fails(tmp_path: Path) -> Non
 
     assert result.returncode == 7, result.stderr
     raw = output.read_text(encoding="utf-8")
-    assert raw.startswith('{\n  "schema_version": 1,')
+    assert raw.startswith('{\n  "schema_version": 2,')
     document = json.loads(raw)
     assert document["metadata"]["mode"] == "supervise"
     assert document["metadata"]["sample_interval_s"] == 1.0
+    memory_total_mib = document["metadata"]["host_memory_total_mib"]
+    assert memory_total_mib > 0
+    assert "MemAvailable" in document["metadata"]["host_memory_unit"]
     assert document["summary"]["status"] == "completed"
     assert document["summary"]["termination_reason"] == "target_exit"
     assert document["summary"]["target_exit_code"] == 7
@@ -260,6 +263,32 @@ def test_supervise_measures_descendants_when_target_fails(tmp_path: Path) -> Non
     assert any(sample["tools"]["dar-backup"]["process_count"] == 1 for sample in samples)
     assert any(sample["tools"]["dar"]["process_count"] >= 1 for sample in samples)
     assert any(sample["tools"]["par2"]["process_count"] >= 1 for sample in samples)
+
+    for sample in samples:
+        host_memory = sample["host_memory"]
+        assert 0 <= host_memory["mem_available_mib"] <= memory_total_mib
+        assert 0 <= host_memory["mem_available_pct"] <= 100
+        expected_pct = (
+            host_memory["mem_available_mib"] / memory_total_mib * 100
+        )
+        assert abs(host_memory["mem_available_pct"] - expected_pct) <= 0.02
+
+    memory_summary = document["summary"]["host_memory"]
+    assert memory_summary["total_mib"] == memory_total_mib
+    assert memory_summary["available_start_mib"] == samples[0]["host_memory"]["mem_available_mib"]
+    assert memory_summary["available_end_mib"] == samples[-1]["host_memory"]["mem_available_mib"]
+    minimum_sample = next(
+        sample
+        for sample in samples
+        if sample["sequence"] == memory_summary["available_min_sequence"]
+    )
+    assert memory_summary["available_min_mib"] == minimum_sample["host_memory"]["mem_available_mib"]
+    assert memory_summary["available_min_timestamp"] == minimum_sample["timestamp"]
+    assert memory_summary["available_min_pct"] == minimum_sample["host_memory"]["mem_available_pct"]
+    available_values = [sample["host_memory"]["mem_available_mib"] for sample in samples]
+    assert memory_summary["available_min_mib"] == min(available_values)
+    assert memory_summary["available_min_mib"] <= memory_summary["available_avg_mib"] + 0.02
+    assert memory_summary["available_avg_mib"] <= max(available_values) + 0.02
 
     par2_summary = document["summary"]["tools"]["par2"]
     assert par2_summary["active_samples"] >= 1
@@ -334,6 +363,7 @@ def test_attach_measures_target_and_excludes_unrelated_process(
         assert document["summary"]["termination_reason"] == "target_exit"
         assert document["summary"]["target_exit_code"] is None
         assert document["summary"]["sample_count"] >= 2
+        assert "host_memory" in document["samples"][0]
 
         par2_samples = [
             sample["tools"]["par2"]
@@ -610,6 +640,9 @@ def test_supervise_quick_exit_writes_valid_empty_document(
     assert document["summary"]["sample_count"] == 0
     assert document["summary"]["target_exit_code"] == 9
     assert document["samples"] == []
+    assert document["summary"]["host_memory"]["total_mib"] > 0
+    assert document["summary"]["host_memory"]["available_min_mib"] is None
+    assert document["summary"]["host_memory"]["available_min_sequence"] is None
     assert set(document["summary"]["tools"]) == {"dar-backup", "dar", "par2"}
 
 

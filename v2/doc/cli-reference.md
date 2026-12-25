@@ -14,7 +14,7 @@ Back to [README](../../README.md)
 | [installer](#installer-options) | Set up directories and optionally create catalog databases according to a config file |
 | [demo](#demo-options) | Set up required directories and config files for a demo |
 | [dar-backup-dashboard](#dar-backup-dashboard-options) | Start Datasette and open the metrics dashboard in the browser |
-| [dar-backup-resource-monitor](#dar-backup-resource-monitor-options) | Measure CPU and RSS usage during a `dar-backup` run |
+| [dar-backup-resource-monitor](#dar-backup-resource-monitor-options) | Measure CPU, RSS, and host `MemAvailable` during a `dar-backup` run |
 
 ---
 
@@ -722,8 +722,8 @@ Selects the initial bundled dashboard page. `overview` opens the backup overview
 ## Dar-backup-resource-monitor options
 
 `dar-backup-resource-monitor` measures one-second CPU and RSS usage for
-`dar-backup`, `dar`, and `par2`, either by supervising a new command or by
-attaching to an existing `dar-backup` PID.
+`dar-backup`, `dar`, and `par2`, plus host `MemAvailable`, either by supervising
+a new command or by attaching to an existing `dar-backup` PID.
 
 ```bash
 --pid PID          Attach to an existing dar-backup process.

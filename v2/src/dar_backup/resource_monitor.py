@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Standalone per-second CPU and RSS monitor for dar-backup runs.
+"""Standalone per-second CPU, RSS, and host memory monitor for dar-backup runs.
 
 The monitor follows one ``dar-backup`` process and its descendants, grouping
 ``dar`` and ``par2`` children into separate measurements. It writes a
-pretty-printed JSON document with one sample per second and a final summary.
+pretty-printed JSON document with one sample per second, including host
+``MemAvailable``, and a final summary.
 """
 
 from __future__ import annotations
@@ -27,12 +28,13 @@ from typing import Any, Sequence, TextIO
 from dar_backup import __about__ as about
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 TOOL_NAME = "dar-backup-resource-monitor"
 ROOT_TOOL = "dar-backup"
 MONITORED_TOOLS = (ROOT_TOOL, "dar", "par2")
 SAMPLE_INTERVAL_SECONDS = 1.0
 PROCESS_POLL_INTERVAL_SECONDS = 0.1
+KIB = 1024
 MIB = 1024 * 1024
 
 _LOGGER = logging.getLogger(__name__)
@@ -344,6 +346,93 @@ def _positive_sysconf(name: str) -> int:
             f"Required Linux system setting {name} is invalid: {value!r}"
         )
     return value
+
+
+def _parse_meminfo(text: str) -> tuple[int, int]:
+    """Parse ``MemTotal`` and ``MemAvailable`` from Linux ``/proc/meminfo``.
+
+    Args:
+        text: Complete ``/proc/meminfo`` text.
+
+    Returns:
+        Tuple of ``(MemTotal, MemAvailable)`` in KiB.
+
+    Raises:
+        ValueError: If either field is missing, duplicated, malformed,
+            negative, or if ``MemAvailable`` exceeds ``MemTotal``.
+    """
+    if not isinstance(text, str) or not text:
+        raise ValueError("/proc/meminfo content must be a non-empty string")
+    values: dict[str, int] = {}
+    required = {"MemTotal", "MemAvailable"}
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        if ":" not in line:
+            continue
+        key, raw_value = line.split(":", 1)
+        key = key.strip()
+        if key not in required:
+            continue
+        if key in values:
+            raise ValueError(
+                f"Duplicate {key} entry on line {line_number} of /proc/meminfo"
+            )
+        fields = raw_value.split()
+        if not fields:
+            raise ValueError(
+                f"Missing value for {key} on line {line_number} of /proc/meminfo"
+            )
+        if len(fields) != 2 or fields[1] != "kB":
+            raise ValueError(
+                f"Malformed value for {key} on line {line_number} of /proc/meminfo"
+            )
+        try:
+            value = int(fields[0])
+        except ValueError as exc:
+            raise ValueError(
+                f"Non-integer value for {key} on line {line_number} of /proc/meminfo"
+            ) from exc
+        if value < 0:
+            raise ValueError(
+                f"Negative value for {key} on line {line_number} of /proc/meminfo"
+            )
+        values[key] = value
+
+    missing = sorted(required - values.keys())
+    if missing:
+        raise ValueError(
+            f"Missing required /proc/meminfo field(s): {', '.join(missing)}"
+        )
+    memory_total_kib = values["MemTotal"]
+    memory_available_kib = values["MemAvailable"]
+    if memory_total_kib <= 0:
+        raise ValueError("MemTotal must be greater than zero")
+    if memory_available_kib > memory_total_kib:
+        raise ValueError("MemAvailable must not exceed MemTotal")
+    return memory_total_kib, memory_available_kib
+
+
+def _read_host_memory() -> tuple[int, int]:
+    """Read host ``MemTotal`` and ``MemAvailable`` from ``/proc/meminfo``.
+
+    Returns:
+        Tuple of ``(MemTotal, MemAvailable)`` in KiB.
+
+    Raises:
+        ResourceMonitorError: If ``/proc/meminfo`` cannot be read or contains
+            invalid required fields.
+    """
+    try:
+        text = Path("/proc/meminfo").read_text(encoding="ascii")
+    except OSError as exc:
+        raise ResourceMonitorError(
+            f"Could not read host memory data from /proc/meminfo: {exc}"
+        ) from exc
+    try:
+        return _parse_meminfo(text)
+    except ValueError as exc:
+        raise ResourceMonitorError(
+            f"Invalid host memory data in /proc/meminfo: {exc}"
+        ) from exc
 
 
 def _require_linux_proc() -> None:
@@ -757,6 +846,27 @@ def _tool_summary(
     }
 
 
+def _empty_host_memory_summary(memory_total_kib: int) -> dict[str, Any]:
+    """Create host-memory summary fields for a session with no samples.
+
+    Args:
+        memory_total_kib: Host ``MemTotal`` in KiB.
+
+    Returns:
+        JSON-serializable host-memory summary with unavailable observations.
+    """
+    return {
+        "total_mib": round(memory_total_kib / KIB, 2),
+        "available_start_mib": None,
+        "available_end_mib": None,
+        "available_avg_mib": None,
+        "available_min_mib": None,
+        "available_min_pct": None,
+        "available_min_sequence": None,
+        "available_min_timestamp": None,
+    }
+
+
 class _ResourceMonitor:
     """Collect and summarize one-scoped monitoring session.
 
@@ -771,6 +881,7 @@ class _ResourceMonitor:
         baseline_scoped: dict[int, ProcessSnapshot],
         clock_ticks: int,
         page_size: int,
+        memory_total_kib: int,
         started_at: datetime,
         started_monotonic: float,
     ) -> None:
@@ -782,6 +893,7 @@ class _ResourceMonitor:
             baseline_scoped: Initial scoped process snapshot.
             clock_ticks: Positive system clock ticks per second.
             page_size: Positive system memory page size in bytes.
+            memory_total_kib: Positive host ``MemTotal`` in KiB.
             started_at: Aware UTC start time.
             started_monotonic: Monotonic start time from ``time.monotonic()``.
 
@@ -794,16 +906,30 @@ class _ResourceMonitor:
             raise ValueError("started_at must be timezone-aware")
         if clock_ticks <= 0 or page_size <= 0:
             raise ValueError("clock_ticks and page_size must be positive")
+        if (
+            isinstance(memory_total_kib, bool)
+            or not isinstance(memory_total_kib, int)
+            or memory_total_kib <= 0
+        ):
+            raise ValueError("memory_total_kib must be a positive integer")
         self._writer = writer
         self._root_identity = root_identity
         self._previous_scoped = dict(baseline_scoped)
         self._clock_ticks = clock_ticks
         self._page_size = page_size
+        self._memory_total_kib = memory_total_kib
         self.started_at = started_at
         self.started_monotonic = started_monotonic
         self._last_sample_monotonic = started_monotonic
         self._sample_count = 0
         self._finalized = False
+        self._memory_available_start_kib: int | None = None
+        self._memory_available_end_kib: int | None = None
+        self._memory_available_min_kib: int | None = None
+        self._memory_available_min_sequence: int | None = None
+        self._memory_available_min_timestamp: str | None = None
+        self._memory_available_weighted_kib_seconds = 0.0
+        self._memory_available_weighted_duration_s = 0.0
         self._aggregates = {
             tool: _ToolAggregate() for tool in MONITORED_TOOLS
         }
@@ -842,6 +968,7 @@ class _ResourceMonitor:
             return False
 
         elapsed_s = now_monotonic - self._last_sample_monotonic
+        _, memory_available_kib = _read_host_memory()
         buckets = _bucket_processes(scoped, self._root_identity.pid)
         cpu_ticks = _sample_cpu_ticks(buckets, self._previous_scoped)
         sample_tools: dict[str, dict[str, Any]] = {}
@@ -866,18 +993,86 @@ class _ResourceMonitor:
                 aggregate.peak_cpu_pct = max(aggregate.peak_cpu_pct, cpu_pct)
                 aggregate.peak_rss_mib = max(aggregate.peak_rss_mib, rss_mib)
 
-        self._sample_count += 1
+        sample_sequence = self._sample_count + 1
+        sample_timestamp = _utc_timestamp(datetime.now(UTC))
+        memory_available_mib = memory_available_kib / KIB
+        memory_available_pct = (
+            memory_available_kib / self._memory_total_kib * 100
+        )
         sample = {
-            "sequence": self._sample_count,
-            "timestamp": _utc_timestamp(datetime.now(UTC)),
+            "sequence": sample_sequence,
+            "timestamp": sample_timestamp,
             "elapsed_s": round(now_monotonic - self.started_monotonic, 3),
             "window_s": round(elapsed_s, 3),
+            "host_memory": {
+                "mem_available_mib": round(memory_available_mib, 2),
+                "mem_available_pct": round(memory_available_pct, 2),
+            },
             "tools": sample_tools,
         }
         self._writer.write_sample(sample)
+        self._sample_count = sample_sequence
+        if self._memory_available_start_kib is None:
+            self._memory_available_start_kib = memory_available_kib
+        self._memory_available_end_kib = memory_available_kib
+        self._memory_available_weighted_kib_seconds += (
+            memory_available_kib * elapsed_s
+        )
+        self._memory_available_weighted_duration_s += elapsed_s
+        if (
+            self._memory_available_min_kib is None
+            or memory_available_kib < self._memory_available_min_kib
+        ):
+            self._memory_available_min_kib = memory_available_kib
+            self._memory_available_min_sequence = sample_sequence
+            self._memory_available_min_timestamp = sample_timestamp
         self._previous_scoped = scoped
         self._last_sample_monotonic = now_monotonic
         return True
+
+    def _host_memory_summary(self) -> dict[str, Any]:
+        """Build the final host-memory summary for this session.
+
+        Returns:
+            JSON-serializable host-memory summary in 1024-based MiB.
+        """
+        if (
+            self._sample_count == 0
+            or self._memory_available_start_kib is None
+            or self._memory_available_end_kib is None
+            or self._memory_available_min_kib is None
+            or self._memory_available_min_sequence is None
+            or self._memory_available_min_timestamp is None
+            or self._memory_available_weighted_duration_s <= 0
+        ):
+            return _empty_host_memory_summary(self._memory_total_kib)
+
+        average_available_kib = (
+            self._memory_available_weighted_kib_seconds
+            / self._memory_available_weighted_duration_s
+        )
+        minimum_available_pct = (
+            self._memory_available_min_kib / self._memory_total_kib * 100
+        )
+        return {
+            "total_mib": round(self._memory_total_kib / KIB, 2),
+            "available_start_mib": round(
+                self._memory_available_start_kib / KIB,
+                2,
+            ),
+            "available_end_mib": round(
+                self._memory_available_end_kib / KIB,
+                2,
+            ),
+            "available_avg_mib": round(average_available_kib / KIB, 2),
+            "available_min_mib": round(
+                self._memory_available_min_kib / KIB,
+                2,
+            ),
+            "available_min_pct": round(minimum_available_pct, 2),
+            "available_min_sequence": self._memory_available_min_sequence,
+            "available_min_timestamp": self._memory_available_min_timestamp,
+        }
 
     def finalize(
         self,
@@ -915,6 +1110,7 @@ class _ResourceMonitor:
             "monitoring_ended_at": _utc_timestamp(datetime.now(UTC)),
             "monitoring_duration_s": round(total_duration_s, 3),
             "sample_count": self._sample_count,
+            "host_memory": self._host_memory_summary(),
             "tools": {
                 tool: _tool_summary(self._aggregates[tool], total_duration_s)
                 for tool in MONITORED_TOOLS
@@ -931,6 +1127,7 @@ def _session_metadata(
     root_pid: int,
     root_start_time_ticks: int | None,
     target_command: list[str] | None,
+    memory_total_kib: int,
     started_at: datetime,
 ) -> dict[str, Any]:
     """Build static metadata for the measurement document.
@@ -940,6 +1137,7 @@ def _session_metadata(
         root_pid: Monitored root process identifier.
         root_start_time_ticks: Root start time, or ``None`` if unavailable.
         target_command: Supervised command arguments, if any.
+        memory_total_kib: Positive host ``MemTotal`` in KiB.
         started_at: Aware UTC monitoring start time.
 
     Returns:
@@ -952,6 +1150,10 @@ def _session_metadata(
         "root_pid": root_pid,
         "root_start_time_ticks": root_start_time_ticks,
         "target_command": target_command,
+        "host_memory_total_mib": round(memory_total_kib / KIB, 2),
+        "host_memory_unit": (
+            "MiB; MemTotal and MemAvailable from Linux /proc/meminfo"
+        ),
         "started_at": _utc_timestamp(started_at),
         "sample_interval_s": SAMPLE_INTERVAL_SECONDS,
         "tools": list(MONITORED_TOOLS),
@@ -1244,6 +1446,7 @@ def _run_attach(pid: int, output: Path) -> int:
         page_size,
         require_dar_backup_name=True,
     )
+    memory_total_kib, _ = _read_host_memory()
     target_command = _read_command_line(pid)
     started_at = datetime.now(UTC)
     started_monotonic = time.monotonic()
@@ -1260,6 +1463,7 @@ def _run_attach(pid: int, output: Path) -> int:
         root_pid=pid,
         root_start_time_ticks=root_identity.start_time_ticks,
         target_command=target_command,
+        memory_total_kib=memory_total_kib,
         started_at=started_at,
     )
     writer.begin(metadata)
@@ -1269,6 +1473,7 @@ def _run_attach(pid: int, output: Path) -> int:
         baseline_scoped=baseline_scoped,
         clock_ticks=clock_ticks,
         page_size=page_size,
+        memory_total_kib=memory_total_kib,
         started_at=started_at,
         started_monotonic=started_monotonic,
     )
@@ -1304,6 +1509,7 @@ def _write_empty_supervised_result(
     output: Path,
     root_pid: int,
     target_command: list[str],
+    memory_total_kib: int,
     started_at: datetime,
     started_monotonic: float,
     exit_outcome: _LoopOutcome,
@@ -1314,6 +1520,7 @@ def _write_empty_supervised_result(
         output: Destination JSON document path.
         root_pid: Spawned process identifier.
         target_command: Supervised command arguments.
+        memory_total_kib: Positive host ``MemTotal`` in KiB.
         started_at: Aware UTC start time.
         started_monotonic: Monotonic start time.
         exit_outcome: Known target termination outcome.
@@ -1331,6 +1538,7 @@ def _write_empty_supervised_result(
         root_pid=root_pid,
         root_start_time_ticks=None,
         target_command=target_command,
+        memory_total_kib=memory_total_kib,
         started_at=started_at,
     )
     writer.begin(metadata)
@@ -1343,6 +1551,7 @@ def _write_empty_supervised_result(
         "monitoring_ended_at": _utc_timestamp(datetime.now(UTC)),
         "monitoring_duration_s": round(total_duration_s, 3),
         "sample_count": 0,
+        "host_memory": _empty_host_memory_summary(memory_total_kib),
         "tools": {
             tool: _empty_tool_summary()
             for tool in MONITORED_TOOLS
@@ -1394,6 +1603,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
     try:
         clock_ticks = _positive_sysconf("SC_CLK_TCK")
         page_size = _positive_sysconf("SC_PAGE_SIZE")
+        memory_total_kib, _ = _read_host_memory()
         try:
             root_identity = _read_root_identity(
                 process.pid,
@@ -1408,6 +1618,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
                     output=output,
                     root_pid=process.pid,
                     target_command=list(command),
+                    memory_total_kib=memory_total_kib,
                     started_at=started_at,
                     started_monotonic=started_monotonic,
                     exit_outcome=exit_outcome,
@@ -1423,6 +1634,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
                     output=output,
                     root_pid=process.pid,
                     target_command=list(command),
+                    memory_total_kib=memory_total_kib,
                     started_at=started_at,
                     started_monotonic=started_monotonic,
                     exit_outcome=exit_outcome,
@@ -1437,6 +1649,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
             root_pid=process.pid,
             root_start_time_ticks=root_identity.start_time_ticks,
             target_command=list(command),
+            memory_total_kib=memory_total_kib,
             started_at=started_at,
         )
         writer.begin(metadata)
@@ -1446,6 +1659,7 @@ def _run_supervised(command: list[str], output: Path) -> int:
             baseline_scoped=baseline_scoped,
             clock_ticks=clock_ticks,
             page_size=page_size,
+            memory_total_kib=memory_total_kib,
             started_at=started_at,
             started_monotonic=started_monotonic,
         )
