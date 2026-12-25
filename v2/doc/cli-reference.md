@@ -14,6 +14,7 @@ Back to [README](../../README.md)
 | [installer](#installer-options) | Set up directories and optionally create catalog databases according to a config file |
 | [demo](#demo-options) | Set up required directories and config files for a demo |
 | [dar-backup-dashboard](#dar-backup-dashboard-options) | Start Datasette and open the metrics dashboard in the browser |
+| [dar-backup-resource-monitor](#dar-backup-resource-monitor-options) | Measure CPU and RSS usage during a `dar-backup` run |
 
 ---
 
@@ -715,3 +716,50 @@ Starts Datasette without launching a browser and prints the dashboard URL to sta
 #### `--view <view>`
 
 Selects the initial bundled dashboard page. `overview` opens the backup overview and is the default; `restore-tests` opens the restore-test dashboard; `verify-archive` opens the standalone archive-verification history. The selected database, port, and headless behaviour are otherwise unchanged.
+
+---
+
+## Dar-backup-resource-monitor options
+
+`dar-backup-resource-monitor` measures one-second CPU and RSS usage for
+`dar-backup`, `dar`, and `par2`, either by supervising a new command or by
+attaching to an existing `dar-backup` PID.
+
+```bash
+--pid PID          Attach to an existing dar-backup process.
+--output FILE      Write pretty-printed measurements to FILE; must not exist.
+--version          Print the installed dar-backup version and exit.
+-h, --help         Show command-line help and exit.
+```
+
+Supervision mode passes the target command after a literal `--`:
+
+```bash
+dar-backup-resource-monitor --output FILE -- COMMAND [ARGS ...]
+```
+
+### Dar-backup-resource-monitor option details
+
+#### `--pid <PID>`
+
+Attaches to an existing `dar-backup` process and follows its descendants until
+the root process exits. The PID must belong to `dar-backup`, not to a `dar` or
+`par2` child. Measurements begin at attachment.
+
+#### `--output <FILE>`
+
+Writes a streaming, pretty-printed JSON document containing metadata,
+one-second samples, and a final summary. The file must not already exist.
+
+#### `--version`
+
+Prints the installed `dar-backup` package version and exits without starting
+measurement.
+
+#### `-h`, `--help`
+
+Prints command-line usage and both supervision and attachment forms.
+
+See the [Standalone Resource Monitor](resource-monitor.md) guide for output
+fields, measurement limitations, exit codes, and long-running timeout
+configuration.

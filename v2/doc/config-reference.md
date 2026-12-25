@@ -98,6 +98,18 @@ declared beside their associated directory. A definition that inherits the
 global `PAR2_DIR` also inherits its mount expectations; a definition that
 overrides `PAR2_DIR` must declare any expectations in that definition section.
 
+### Command timeout
+
+`COMMAND_TIMEOUT_SECS` is a per-command wall-clock limit for backup, restore,
+verification, and PAR2 operations. The default is `86400` seconds (24 hours).
+For a FULL backup that can approach 15–16 hours, an explicit setting such as
+`COMMAND_TIMEOUT_SECS = 100000` provides 27 hours 46 minutes 40 seconds of
+headroom. Values must be positive integers or `-1` to disable the timeout.
+`DAR_BACKUP_COMMAND_TIMEOUT_SECS` overrides the configured value for one
+invocation. See the
+[Standalone Resource Monitor](resource-monitor.md#long-full-backups-and-command_timeout_secs)
+for an example and measurement details.
+
 A `MANAGER_DB_DIR` mount mismatch is a required-preflight failure for both
 `dar-backup` and standalone `manager` commands. A PAR2 mount mismatch is
 deliberately different: the verified archive remains usable and cataloged,

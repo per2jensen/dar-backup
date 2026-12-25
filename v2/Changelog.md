@@ -3,6 +3,16 @@
 
 For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
+## v2-1.1.14 - not released
+
+### Added
+
+- **Standalone backup resource monitor** (`resource_monitor.py`, `pyproject.toml`, `test_resource_monitor.py`, `doc/resource-monitor.md`) — the installed `dar-backup-resource-monitor` command measures one-second CPU and summed RSS usage for `dar-backup`, `dar`, and `par2` during a backup. It can supervise a new command while preserving its exit code or attach to an existing `dar-backup` PID, scopes collection to that process tree to exclude unrelated jobs, detects PID reuse, and streams a pretty-printed JSON document with per-sample values plus active-window averages, peaks, total CPU-seconds, and full-window context. It requires only Linux `/proc` and uses no additional runtime dependency.
+
+### Changed
+
+### Fixed
+
 ## v2-1.1.13 - 2026-12-22
 
 ### Added

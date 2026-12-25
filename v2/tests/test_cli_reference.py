@@ -36,6 +36,12 @@ CLI_SECTIONS = (
         "Dar-backup-dashboard option details",
         id="dar-backup-dashboard",
     ),
+    pytest.param(
+        "resource_monitor.py",
+        "Dar-backup-resource-monitor options",
+        "Dar-backup-resource-monitor option details",
+        id="dar-backup-resource-monitor",
+    ),
 )
 
 
