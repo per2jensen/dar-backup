@@ -2,8 +2,9 @@ import io
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from dar_backup.command_runner import CommandResult
 import dar_backup.dar_backup as db
@@ -92,6 +93,32 @@ def test_validate_required_directories_missing(tmp_path):
 def test_list_definitions_requires_dir(tmp_path):
     with pytest.raises(RuntimeError, match="BACKUP.D_DIR does not exist"):
         db.list_definitions(str(tmp_path / "missing_backup_d"))
+
+
+def test_list_definitions_unreadable_dir_raises_runtime_error(tmp_path):
+    """Convert an OS permission failure into a clear application error.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the permission failure escapes as PermissionError.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_d_dir.mkdir()
+
+    # Monkeypatching is used only to simulate an OS permission failure:
+    # chmod 000 is not reliable when the test suite runs as root.
+    with patch.object(
+        Path,
+        "iterdir",
+        side_effect=PermissionError(13, "Permission denied", str(backup_d_dir)),
+    ):
+        with pytest.raises(RuntimeError, match="BACKUP.D_DIR is not readable"):
+            db.list_definitions(str(backup_d_dir))
 
 
 def test_preflight_reports_missing_paths_and_permissions(monkeypatch, tmp_path, capsys):

@@ -122,7 +122,7 @@ outside `BACKUP_DIR`, use the separate
 
 #### `--list-definitions`
 
-Prints backup definition names found in `BACKUP.D_DIR` and exits. Unsafe names cause an error unless `--allow-unsafe-definition-names` is also supplied.
+Prints backup definition names found in `BACKUP.D_DIR` and exits. An unreadable `BACKUP.D_DIR` prints a clear error and exits `127`. Unsafe names cause an error unless `--allow-unsafe-definition-names` is also supplied.
 
 #### `--selection <params>`
 

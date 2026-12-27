@@ -3655,14 +3655,29 @@ def print_doc(name: str, pretty: bool = False) -> None:
 
 
 def list_definitions(backup_d_dir: str, *, allow_unsafe: bool = False) -> List[str]:
-    """
-    Return backup definition filenames from BACKUP.D_DIR, sorted by name.
+    """Return backup definition filenames from BACKUP.D_DIR, sorted by name.
+
+    Args:
+        backup_d_dir: Directory containing backup definition files.
+        allow_unsafe: Whether legacy unsafe definition names are accepted.
+
+    Returns:
+        Valid definition filenames sorted by name.
+
+    Raises:
+        RuntimeError: If the directory is missing, not a directory, or unreadable.
     """
     dir_path = Path(backup_d_dir)
     if not dir_path.is_dir():
         raise RuntimeError(f"BACKUP.D_DIR does not exist or is not a directory: {backup_d_dir}")
+
+    try:
+        entries = list(dir_path.iterdir())
+    except PermissionError as exc:
+        raise RuntimeError(f"BACKUP.D_DIR is not readable: {backup_d_dir}") from exc
+
     valid: List[str] = []
-    for entry in dir_path.iterdir():
+    for entry in entries:
         if not entry.is_file():
             continue
         if _normalize_backup_definition_name(entry.name, allow_unsafe=allow_unsafe):

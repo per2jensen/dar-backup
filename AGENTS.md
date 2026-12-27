@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2025-2026 Per Jensen
+SPDX-FileCopyrightText: 2021-2027 Per Jensen
 SPDX-License-Identifier: GPL-3.0-or-later
  
 This file is part of dar-backup-image:
@@ -59,6 +59,10 @@ Do not skip its plan-approval requirements.
 - **Never commit anything to a repository** (`git commit`, `git commit --amend`, etc.) unless the user explicitly asks you to commit in the current turn.
 - **Never push, tag, reset, or rewrite history** (`git push`, `git reset --hard`, `git rebase`, `git checkout -- .`) without explicit user instruction.
 - Leave all changes in the working tree for the user to review and commit manually; read-only commands (`git status`, `git diff`, `git log`) are allowed.
+
+## Rules for all scripts
+
+### -h and --help must work in the usual terse unix style
 
 ## Python Code Style
 
