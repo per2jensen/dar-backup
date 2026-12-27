@@ -7,6 +7,7 @@ import logging
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -16,6 +17,11 @@ from dar_backup.restoretest_catalog import (
     CatalogRecord,
     DarCatalogueError,
     RestoreTestCatalogIndex,
+    _canonicalize_dar_listing_text,
+    _is_selectable_dar_path,
+    _is_xml_10_character,
+    _parse_slice_numbers,
+    _read_bounded_excerpt,
     parse_slicing_listing_evidence,
     parse_slicing_listing_line,
     read_slicing_listing,
@@ -135,6 +141,69 @@ class _FailingStreamRunner(CommandRunner):
         """
         del cmd, line_callback, timeout
         return CommandResult(1, "", "slicing failed")
+
+
+class _FixedStreamingRunner(CommandRunner):
+    """CommandRunner test double that streams a fixed output sequence.
+
+    Args:
+        lines: Lines delivered to the streaming callback in order.
+        returncode: Exit code reported after the callback finishes.
+        stderr: Standard-error text reported with the command result.
+    """
+
+    def __init__(
+        self,
+        lines: list[str],
+        *,
+        returncode: int = 0,
+        stderr: str = "",
+    ) -> None:
+        """Initialize the runner with fixed streamed output.
+
+        Args:
+            lines: Lines delivered to the streaming callback in order.
+            returncode: Exit code reported after the callback finishes.
+            stderr: Standard-error text reported with the command result.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        super().__init__(
+            logger=logging.getLogger("test_restoretest_catalog.fixed.main"),
+            command_logger=logging.getLogger("test_restoretest_catalog.fixed.commands"),
+        )
+        self._lines = lines
+        self._returncode = returncode
+        self._stderr = stderr
+
+    def stream_command(
+        self,
+        cmd: list[str],
+        line_callback: Callable[[str], None],
+        *,
+        timeout: int | None = None,
+    ) -> CommandResult:
+        """Deliver the configured lines and return the configured result.
+
+        Args:
+            cmd: DAR command argument list.
+            line_callback: Callback receiving decoded stdout lines.
+            timeout: Timeout value accepted for interface compatibility.
+
+        Returns:
+            Command result containing the configured exit status and stderr.
+
+        Raises:
+            None.
+        """
+        del cmd, timeout
+        for line in self._lines:
+            line_callback(line)
+        return CommandResult(self._returncode, "", self._stderr)
 
 
 def _index_slice_coverage_records(
@@ -898,3 +967,559 @@ def test_captured_fedora_selinux_isolated_catalogue_is_non_data() -> None:
     assert report.mapped_saved_files == 0
     assert report.data_slices == frozenset()
     assert report.non_data_slices == frozenset({1})
+
+
+def test_catalog_index_lifecycle_and_properties_are_strict() -> None:
+    """Keep index properties and context-manager use fail-closed.
+
+    Returns:
+        None.
+    """
+    logger = logging.getLogger(__name__)
+    invalid_logger = cast(logging.Logger, object())
+
+    with pytest.raises(ValueError, match="operation_logger must be a Logger"):
+        RestoreTestCatalogIndex(invalid_logger)
+
+    index = RestoreTestCatalogIndex(logger)
+    assert index.dar_version == "unknown"
+    assert index.xml_excerpt == ""
+    assert index.slicing_excerpt == ""
+
+    index.close()
+    with pytest.raises(RuntimeError, match="is not open"):
+        _ = index.database_path
+    with pytest.raises(RuntimeError, match="is not open"):
+        index.add_catalog_record(
+            CatalogRecord(
+                path="data/file.bin",
+                entry_type="file",
+                data_state="saved",
+                metadata_state="saved",
+                size_text="1 o",
+            )
+        )
+
+    with index:
+        with pytest.raises(RuntimeError, match="already open"):
+            index.__enter__()
+
+
+def test_catalog_index_rejects_non_catalog_record() -> None:
+    """Reject a catalogue insertion whose value has the wrong type.
+
+    Returns:
+        None.
+    """
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        invalid_record = cast(CatalogRecord, object())
+        with pytest.raises(ValueError, match="record must be a CatalogRecord"):
+            index.add_catalog_record(invalid_record)
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        (
+            CatalogRecord(
+                path="",
+                entry_type="file",
+                data_state="saved",
+                metadata_state="saved",
+                size_text=None,
+            ),
+            "path must not be empty",
+        ),
+        (
+            CatalogRecord(
+                path="data/file.bin",
+                entry_type="unexpected",
+                data_state="saved",
+                metadata_state="saved",
+                size_text=None,
+            ),
+            "Unsupported DAR XML entry type",
+        ),
+        (
+            CatalogRecord(
+                path="data/file.bin",
+                entry_type="file",
+                data_state="unexpected",
+                metadata_state="saved",
+                size_text=None,
+            ),
+            "Unsupported DAR data state",
+        ),
+        (
+            CatalogRecord(
+                path="data/file.bin",
+                entry_type="file",
+                data_state="saved",
+                metadata_state="",
+                size_text=None,
+            ),
+            "metadata state must not be empty",
+        ),
+    ],
+)
+def test_catalog_index_rejects_invalid_catalog_records(
+    record: CatalogRecord,
+    message: str,
+) -> None:
+    """Reject catalogue records with missing or unsupported fields.
+
+    Args:
+        record: Invalid record to insert.
+        message: Expected validation message fragment.
+
+    Returns:
+        None.
+    """
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match=message):
+            index.add_catalog_record(record)
+
+
+def test_catalog_index_slicing_record_validation_and_idempotent_repeat() -> None:
+    """Validate slicing inputs while accepting an identical repeated mapping.
+
+    Returns:
+        None.
+    """
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="path must not be empty"):
+            index.add_slicing_record("", frozenset({1}))
+        with pytest.raises(ValueError, match="at least one slice"):
+            index.add_slicing_record("data/file.bin", cast(frozenset[int], [1]))
+        with pytest.raises(ValueError, match="at least one slice"):
+            index.add_slicing_record("data/file.bin", frozenset())
+        with pytest.raises(ValueError, match="invalid slice number"):
+            index.add_slicing_record("data/file.bin", frozenset({0}))
+
+        index.add_slicing_record("data/file.bin", frozenset({1, 2}))
+        index.add_slicing_record("data/file.bin", frozenset({1, 2}))
+
+        assert index.get_slice_map() == {
+            "data/file.bin": frozenset({1, 2}),
+        }
+
+
+def test_catalog_index_loaders_reject_invalid_paths(tmp_path: Path) -> None:
+    """Reject non-Path arguments and missing files before loading.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    missing_path = tmp_path / "missing"
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="xml_path must be a Path"):
+            index.load_xml_file(cast(Path, str(missing_path)))
+        with pytest.raises(ValueError, match="XML catalogue does not exist"):
+            index.load_xml_file(missing_path)
+        with pytest.raises(ValueError, match="slicing_path must be a Path"):
+            index.load_slicing_file(cast(Path, str(missing_path)))
+        with pytest.raises(ValueError, match="slicing listing does not exist"):
+            index.load_slicing_file(missing_path)
+
+
+@pytest.mark.parametrize(
+    ("xml_text", "message"),
+    [
+        (
+            '<Catalog format="1.2"><Directory>'
+            '<Attributes data="saved" metadata="saved"/></Directory></Catalog>',
+            "Directory entry has no name",
+        ),
+        (
+            '<Catalog format="1.2"><File>'
+            '<Attributes data="saved" metadata="saved"/></File></Catalog>',
+            "File entry has no name",
+        ),
+        (
+            '<Catalog format="1.2"><File name="file.bin"/></Catalog>',
+            "has no Attributes",
+        ),
+        (
+            '<Catalog format="1.2"><File name="file.bin">'
+            '<Attributes data="saved"/></File></Catalog>',
+            "incomplete Attributes",
+        ),
+    ],
+)
+def test_catalog_index_rejects_malformed_xml_records(
+    tmp_path: Path,
+    xml_text: str,
+    message: str,
+) -> None:
+    """Reject well-formed XML entries that omit required DAR fields.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+        xml_text: Malformed catalogue XML content.
+        message: Expected error message fragment.
+
+    Returns:
+        None.
+    """
+    xml_path = tmp_path / "catalog.xml"
+    xml_path.write_text(xml_text, encoding="utf-8")
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(DarCatalogueError, match=message):
+            index.load_xml_file(xml_path)
+
+
+def test_catalog_index_load_slicing_reports_invalid_utf8(tmp_path: Path) -> None:
+    """Report invalid UTF-8 with file and line context.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    slicing_path = tmp_path / "slicing.txt"
+    slicing_path.write_bytes(b"\xff\n")
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(
+            DarCatalogueError,
+            match="Could not parse DAR slicing listing.*near line",
+        ):
+            index.load_slicing_file(slicing_path)
+
+
+def test_load_archive_validates_arguments_without_running_commands() -> None:
+    """Reject invalid archive-load inputs before invoking DAR.
+
+    Returns:
+        None.
+    """
+    runner = CommandRunner(
+        logger=logging.getLogger(__name__),
+        command_logger=logging.getLogger(f"{__name__}.commands"),
+    )
+    invalid_runner = cast(CommandRunner, object())
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="archive_path must not be empty"):
+            index.load_archive(" ", runner, frozenset({1}))
+        with pytest.raises(ValueError, match="command_runner must be a CommandRunner"):
+            index.load_archive("archive", invalid_runner, frozenset({1}))
+        with pytest.raises(ValueError, match="timeout must be a positive integer"):
+            index.load_archive("archive", runner, frozenset({1}), timeout=0)
+        with pytest.raises(ValueError, match="non-empty frozenset"):
+            index.load_archive(
+                "archive",
+                runner,
+                cast(frozenset[int], set()),
+            )
+        with pytest.raises(ValueError, match="positive integers"):
+            index.load_archive("archive", runner, frozenset({0}))
+
+
+def test_load_xml_archive_validates_arguments_and_rejects_second_load(
+    tmp_path: Path,
+) -> None:
+    """Validate XML capture inputs and reject indexing XML twice.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    xml_path = tmp_path / "catalog.xml"
+    _write_catalogue(xml_path)
+    runner = _CaptureFailureRunner(xml_path.read_text(encoding="utf-8"))
+    invalid_runner = cast(CommandRunner, object())
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="archive_path must not be empty"):
+            index.load_xml_archive("", runner)
+        with pytest.raises(ValueError, match="command_runner must be a CommandRunner"):
+            index.load_xml_archive("archive", invalid_runner)
+        with pytest.raises(ValueError, match="timeout must be a positive integer"):
+            index.load_xml_archive("archive", runner, timeout=0)
+
+        assert index.load_xml_archive("archive", runner) == 4
+        with pytest.raises(RuntimeError, match="already contains XML records"):
+            index.load_xml_archive("archive", runner)
+
+
+def test_catalog_index_capture_helpers_validate_and_report_cleanup_failure(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Reject invalid capture arguments and report failed artifact cleanup.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+        caplog: Pytest fixture capturing emitted log records.
+
+    Returns:
+        None.
+    """
+    runner = _FixedStreamingRunner([])
+    destination = tmp_path / "capture.txt"
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="suffix must not be empty"):
+            index._new_capture_path("")
+        with pytest.raises(ValueError, match="non-empty strings"):
+            index._capture_listing([], destination, runner, None, "XML")
+        with pytest.raises(ValueError, match="destination must be a Path"):
+            index._capture_listing(
+                ["dar"],
+                cast(Path, str(destination)),
+                runner,
+                None,
+                "XML",
+            )
+        with pytest.raises(ValueError, match="representation must not be empty"):
+            index._capture_listing(["dar"], destination, runner, None, "")
+
+        with caplog.at_level(logging.WARNING):
+            index._remove_capture(tmp_path)
+
+    assert tmp_path.is_dir()
+    assert "Could not delete temporary DAR catalogue capture" in caplog.text
+
+
+def test_catalog_index_public_queries_return_selected_data() -> None:
+    """Return complete slice, size, and selection data for indexed files.
+
+    Returns:
+        None.
+    """
+    records = {
+        "data/a.bin": (frozenset({1, 2}), 100),
+        "data/b.bin": (frozenset({2, 3}), 200),
+        "data/c.bin": (frozenset({4}), 300),
+    }
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        _index_slice_coverage_records(index, records)
+
+        assert index.get_slice_map() == {
+            "data/a.bin": frozenset({1, 2}),
+            "data/b.bin": frozenset({2, 3}),
+            "data/c.bin": frozenset({4}),
+        }
+        assert index.get_selected_size_texts(
+            ["/data/a.bin", "data/missing.bin"]
+        ) == {"/data/a.bin": "100 o"}
+        assert index.get_selected_slice_map(
+            ["/data/a.bin", "data/missing.bin"]
+        ) == {"data/a.bin": frozenset({1, 2})}
+
+        sampled = index.sample_eligible_files(2)
+
+    assert len(sampled) == 2
+    assert set(sampled) <= set(records)
+
+
+def test_catalog_index_eligibility_and_sampling_reject_invalid_calls() -> None:
+    """Reject invalid eligibility callbacks, repeat indexing, and sample sizes.
+
+    Returns:
+        None.
+    """
+    invalid_callback = cast(
+        Callable[[str, str | None], int | None],
+        "not-callable",
+    )
+
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="eligibility must be callable"):
+            index.index_eligible_files(invalid_callback)
+
+        index.add_catalog_record(
+            CatalogRecord(
+                path="data/file.bin",
+                entry_type="file",
+                data_state="saved",
+                metadata_state="saved",
+                size_text="1 o",
+            )
+        )
+
+        def invalid_size(_path: str, _size_text: str | None) -> int:
+            return -1
+
+        def valid_size(_path: str, _size_text: str | None) -> int:
+            return 1
+
+        with pytest.raises(ValueError, match="invalid size"):
+            index.index_eligible_files(invalid_size)
+
+        assert index.index_eligible_files(valid_size) == 1
+        with pytest.raises(RuntimeError, match="already been indexed"):
+            index.index_eligible_files(valid_size)
+        with pytest.raises(ValueError, match="non-negative integer"):
+            index.sample_eligible_files(-1)
+        assert index.sample_eligible_files(0) == []
+
+
+def test_catalog_index_selection_and_reconciliation_validate_inputs() -> None:
+    """Reject empty, duplicate, and non-positive selection inputs.
+
+    Returns:
+        None.
+    """
+    with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+        with pytest.raises(ValueError, match="non-empty paths"):
+            index.select_slice_coverage_files([""])
+        with pytest.raises(ValueError, match="duplicate paths"):
+            index.select_slice_coverage_files(["data/file.bin", "/data/file.bin"])
+        with pytest.raises(ValueError, match="non-empty paths"):
+            index.get_selected_size_texts([""])
+        with pytest.raises(ValueError, match="non-empty paths"):
+            index.get_selected_slice_map([""])
+        with pytest.raises(ValueError, match="non-empty frozenset"):
+            index.reconcile(cast(frozenset[int], set()))
+        with pytest.raises(ValueError, match="positive integers"):
+            index.reconcile(frozenset({0}))
+
+
+def test_catalog_parsing_helpers_reject_invalid_inputs() -> None:
+    """Reject malformed values passed to pure catalogue helpers.
+
+    Returns:
+        None.
+    """
+    assert _canonicalize_dar_listing_text("a\x1cb") == "a\ufffdb"
+
+    with pytest.raises(ValueError, match="Invalid DAR slice range"):
+        _parse_slice_numbers("not-a-range")
+    with pytest.raises(ValueError, match="exactly one Unicode character"):
+        _is_xml_10_character("")
+    with pytest.raises(ValueError, match="listing text must be a string"):
+        _canonicalize_dar_listing_text(cast(str, None))
+    with pytest.raises(ValueError, match="path must be non-empty text"):
+        _is_selectable_dar_path("")
+    with pytest.raises(ValueError, match="slicing line must be text"):
+        parse_slicing_listing_evidence(cast(str, None))
+
+
+def test_slicing_parser_rejects_missing_fields_and_skips_non_file_rows() -> None:
+    """Reject incomplete saved rows while ignoring saved non-file rows.
+
+    Returns:
+        None.
+    """
+    assert parse_slicing_listing_evidence("1 [Saved malformed") is None
+
+    with pytest.raises(ValueError, match="Missing file path"):
+        parse_slicing_listing_line(
+            "1 [Saved][ ] [-L-][     ][ ] -rw-r--r--    "
+        )
+
+    assert parse_slicing_listing_line(
+        "1 [Saved][ ] [-L-][     ][ ] drwxr-xr-x data/directory"
+    ) is None
+
+    with pytest.raises(ValueError, match="Missing slice range"):
+        parse_slicing_listing_line(
+            " [Saved][ ] [-L-][     ][ ] -rw-r--r-- data/file.bin"
+        )
+
+
+def test_read_bounded_excerpt_truncates_long_output_and_rejects_small_limit(
+    tmp_path: Path,
+) -> None:
+    """Keep excerpts bounded by retaining head and tail lines.
+
+    Args:
+        tmp_path: Isolated filesystem directory provided by pytest.
+
+    Returns:
+        None.
+    """
+    raw_path = tmp_path / "raw.txt"
+    raw_path.write_text("\n".join(str(number) for number in range(1, 7)), encoding="utf-8")
+
+    excerpt = _read_bounded_excerpt(raw_path, line_limit=3)
+
+    assert excerpt.splitlines() == [
+        "1",
+        "... 3 line(s) omitted ...",
+        "5",
+        "6",
+    ]
+    with pytest.raises(ValueError, match="line_limit must be at least 2"):
+        _read_bounded_excerpt(raw_path, line_limit=1)
+
+
+def test_read_slicing_listing_validates_arguments() -> None:
+    """Reject invalid standalone slicing-capture arguments before file creation.
+
+    Returns:
+        None.
+    """
+    logger = logging.getLogger(__name__)
+    runner = _FixedStreamingRunner([])
+    invalid_runner = cast(CommandRunner, object())
+    invalid_logger = cast(logging.Logger, object())
+
+    with pytest.raises(ValueError, match="archive_path must not be empty"):
+        read_slicing_listing(" ", runner, logger)
+    with pytest.raises(ValueError, match="command_runner must be a CommandRunner"):
+        read_slicing_listing("archive", invalid_runner, logger)
+    with pytest.raises(ValueError, match="operation_logger must be a Logger"):
+        read_slicing_listing("archive", runner, invalid_logger)
+    with pytest.raises(ValueError, match="timeout must be a positive integer"):
+        read_slicing_listing("archive", runner, logger, timeout=0)
+
+
+def test_read_slicing_listing_parses_streamed_rows() -> None:
+    """Capture and parse streamed saved-file slicing rows.
+
+    Returns:
+        None.
+    """
+    runner = _FixedStreamingRunner(
+        [
+            "Slice(s) [Data ][D][ EA ][Compr][S] Permission  File",
+            "1-2 [Saved][ ] [-L-][     ][ ] -rw-r--r-- data/saved.bin",
+        ]
+    )
+
+    listing = read_slicing_listing(
+        "archive",
+        runner,
+        logging.getLogger(__name__),
+    )
+
+    assert listing.slice_map == {
+        "data/saved.bin": frozenset({1, 2}),
+    }
+    assert listing.raw_line_count == 2
+    assert "data/saved.bin" in listing.raw_excerpt
+
+
+def test_read_slicing_listing_reports_conflicting_streamed_mappings() -> None:
+    """Wrap conflicting mappings from one streamed capture with diagnostics.
+
+    Returns:
+        None.
+    """
+    runner = _FixedStreamingRunner(
+        [
+            "1 [Saved][ ] [-L-][     ][ ] -rw-r--r-- data/saved.bin",
+            "2 [Saved][ ] [-L-][     ][ ] -rw-r--r-- data/saved.bin",
+        ]
+    )
+
+    with pytest.raises(
+        DarCatalogueError,
+        match="Conflicting DAR slice mappings.*raw excerpt",
+    ):
+        read_slicing_listing(
+            "archive",
+            runner,
+            logging.getLogger(__name__),
+        )
