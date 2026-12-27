@@ -15,6 +15,8 @@ For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
 ### Changed
 
+- **Opt-in manual full pytest workflow run** (`.github/workflows/py-tests.yml`, `tests/test_py_tests_workflow.py`, `doc/dev.md`) — manual `workflow_dispatch` runs accept a `full_tests` boolean input that defaults to `false`. Enabling it runs only `full-tests`; merged pull requests still run `full-tests` automatically, while pushes and pull-request updates remain smoke-only.
+
 ### Fixed
 
 - **`--doc` could read Markdown files outside the bundled docs directory** (`dar_backup.py`, `test_readme_changelog.py`) — doc names containing path separators or `.`/`..` components are now rejected before file resolution, so `dar-backup --doc` cannot be used for path traversal while names with spaces remain supported.

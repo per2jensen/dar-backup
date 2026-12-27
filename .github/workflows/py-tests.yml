@@ -15,17 +15,26 @@ on:
     branches: [ main ]
     types: [ opened, synchronize, reopened, closed ]
   workflow_dispatch:
+    inputs:
+      full_tests:
+        description: Run the full pytest suite instead of the smoke suite
+        required: false
+        type: boolean
+        default: false
 
 # Shared setup steps extracted as a reusable anchor is not supported in GHA,
 # so both jobs duplicate the install/build steps intentionally.
 
 jobs:
   smoke-tests:
-    # Run on direct commits to main, on PR updates, and on manual dispatch.
+    # Run on direct commits to main, on PR updates, and on ordinary manual dispatches.
     # Skip when a PR is merged (full-tests handles that).
     if: |
       github.event_name == 'push' ||
-      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'workflow_dispatch' &&
+        !inputs.full_tests
+      ) ||
       (github.event_name == 'pull_request' && github.event.action != 'closed')
     runs-on: ubuntu-24.04
 
@@ -101,11 +110,17 @@ jobs:
           verbose: true
 
   full-tests:
-    # Run only when a PR is actually merged into main.
+    # Run when a PR is merged into main, or when explicitly requested manually.
     if: |
-      github.event_name == 'pull_request' &&
-      github.event.action == 'closed' &&
-      github.event.pull_request.merged == true
+      (
+        github.event_name == 'workflow_dispatch' &&
+        inputs.full_tests
+      ) ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.action == 'closed' &&
+        github.event.pull_request.merged == true
+      )
     runs-on: ubuntu-24.04
 
     steps:

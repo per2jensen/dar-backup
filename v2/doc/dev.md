@@ -151,6 +151,23 @@ pytest -m "not live_discord"
 pytest -m live_discord
 ```
 
+### Manual GitHub Actions full test run
+
+The `Pytest` workflow runs `smoke-tests` for pushes, pull-request updates, and
+ordinary manual dispatches. It runs `full-tests` automatically when a pull
+request is merged into `main`.
+
+To run the full suite manually without pushing a change:
+
+1. Open the repository's **Actions** tab and select the **Pytest** workflow.
+2. Select **Run workflow**.
+3. Choose the branch to test.
+4. Enable **Run the full pytest suite instead of the smoke suite**.
+5. Select **Run workflow** to start the job.
+
+The option defaults to off, so an ordinary manual run continues to execute
+only `smoke-tests`. Enabling it runs `full-tests` and skips `smoke-tests`.
+
 ### Run all tests
 
 ```bash
