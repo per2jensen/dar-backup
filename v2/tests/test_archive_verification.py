@@ -20,6 +20,7 @@ from dar_backup.archive_verification import resolve_archive_path
 from dar_backup.archive_verification import restore_selected_entries
 from dar_backup.archive_verification import select_random_entries
 from dar_backup.archive_verification import main
+from dar_backup.archive_verification import _write_summary_atomic
 from dar_backup.command_runner import CommandRunner
 from dar_backup.command_runner import CommandResult
 
@@ -727,3 +728,51 @@ def test_main_restored_size_mismatch_fails_that_file(
     assert summary["files"][0]["path"] == "data/file.bin"
     assert summary["files"][0]["status"] == "FAILED"
     assert "expected 5" in summary["files"][0]["error"]
+
+
+def test_write_summary_atomic_rejects_directory(tmp_path: Path) -> None:
+    """Refuse a directory as a summary destination before creating temp files.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a directory summary path is accepted.
+    """
+    summary_dir = tmp_path / "summary"
+    summary_dir.mkdir()
+
+    with pytest.raises(OSError, match="summary path is a directory"):
+        _write_summary_atomic(str(summary_dir), "{}")
+
+
+def test_write_summary_atomic_replace_failure_cleans_temp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove the temporary summary when the final replacement fails.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a temp summary remains or the OSError is swallowed.
+    """
+    summary_path = tmp_path / "summary.json"
+    monkeypatch.setattr(
+        "dar_backup.archive_verification.os.replace",
+        lambda source, destination: (_ for _ in ()).throw(OSError("replace failed")),
+    )
+
+    with pytest.raises(OSError, match="replace failed"):
+        _write_summary_atomic(str(summary_path), "{}\n")
+
+    leftovers = list(tmp_path.glob(".summary.json.*.tmp"))
+    assert leftovers == []

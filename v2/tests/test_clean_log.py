@@ -456,6 +456,37 @@ def test_clean_log_file_refuses_symlink(tmp_path, capsys):
     assert target.read_text(encoding="utf-8") == "INFO - <File keep.txt>\n"
 
 
+def test_clean_log_file_refuses_hardlink(tmp_path, capsys):
+    """Refuse a hardlinked log path without rewriting shared inode data.
+
+    The goal is to ensure clean-log cannot silently replace a file that is
+    still referenced by another name.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the shared file is modified.
+    """
+    target = tmp_path / "target.log"
+    target.write_text("INFO - <File keep.txt>\n", encoding="utf-8")
+    link = tmp_path / "link.log"
+    os.link(target, link)
+
+    with pytest.raises(SystemExit) as raised:
+        clean_log_module.clean_log_file(str(link))
+
+    captured = capsys.readouterr()
+    assert raised.value.code == 1
+    assert "hardlinked" in captured.err
+    assert target.read_text(encoding="utf-8") == "INFO - <File keep.txt>\n"
+    assert link.read_text(encoding="utf-8") == "INFO - <File keep.txt>\n"
+
+
 def test_clean_log_file_missing_file(tmp_path, capsys):
     missing_path = tmp_path / "missing.log"
     with pytest.raises(SystemExit) as exc:

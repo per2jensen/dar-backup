@@ -2,6 +2,7 @@
 
 """Policy-matrix tests for shared restore-target safety."""
 
+import errno
 import os
 from pathlib import Path
 from typing import Iterator
@@ -9,6 +10,7 @@ from typing import Iterator
 import pytest
 
 from dar_backup.restore_target_safety import _exclusive_control_reason
+from dar_backup.restore_target_safety import _extended_acl_present
 from dar_backup.restore_target_safety import _resolve_identity_snapshot
 from dar_backup.restore_target_safety import _unsafe_group_write_finding
 from dar_backup.restore_target_safety import ExistingDataPolicy
@@ -741,3 +743,29 @@ def test_restore_target_identity_rejects_replaced_path(tmp_path: Path) -> None:
         target.mkdir(mode=0o700)
         with pytest.raises(RestoreTargetError, match="no longer names the locked restore directory"):
             validate_restore_target_identity(handle, "after replacement")
+
+
+def test_extended_acl_inspection_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Propagate an unexpected ACL inspection error instead of ignoring it.
+
+    The goal is to ensure a real ACL read failure cannot be mistaken for a
+    filesystem with no extended ACL support.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the inspection failure is swallowed.
+    """
+    monkeypatch.setattr(
+        "dar_backup.restore_target_safety.os.getxattr",
+        lambda *args: (_ for _ in ()).throw(OSError(errno.EIO, "acl inspection failed")),
+    )
+
+    with pytest.raises(OSError, match="acl inspection failed"):
+        _extended_acl_present(3)

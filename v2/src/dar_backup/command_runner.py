@@ -801,6 +801,20 @@ class CommandRunner:
         stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
         stderr_thread.start()
 
+        timeout_occurred = False
+        timeout_event = threading.Event()
+        timeout_thread: Optional[threading.Thread] = None
+        if timeout is not None:
+            def _kill_after_timeout() -> None:
+                """Kill the process group once the configured timeout expires."""
+                nonlocal timeout_occurred
+                if not timeout_event.wait(timeout) and process.returncode is None:
+                    timeout_occurred = True
+                    _killpg(process.pid)
+
+            timeout_thread = threading.Thread(target=_kill_after_timeout, daemon=True)
+            timeout_thread.start()
+
         try:
             assert process.stdout is not None  # noqa: S101 — internal invariant — stdout=PIPE was requested, so this is always set
             partial = b""
@@ -823,12 +837,16 @@ class CommandRunner:
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                timeout_occurred = True
                 _killpg(process.pid)
+
+            if timeout_occurred:
                 stderr_thread.join(timeout=2)
                 msg = f"Command timed out after {timeout}s: {cmd_str}"
                 self.logger.exception(msg)
                 return CommandResult(-1, "", msg)
         finally:
+            timeout_event.set()
             # If the process is still alive (e.g. KeyboardInterrupt arrived while
             # reading stdout), kill its entire process group so that any background
             # children (e.g. `sleep N &` in a shell script) also close their copies

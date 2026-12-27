@@ -931,6 +931,60 @@ def test_command_runner_timeout_kills_descendant_process_group(
     pytest.fail(f"grandchild process {grandchild_pid} survived the timeout")
 
 
+def test_stream_command_timeout_kills_descendant_process_group(
+    tmp_path: Path,
+) -> None:
+    """Kill streaming-command descendants when the stream times out.
+
+    The goal is to prove that ``stream_command`` has the same process-group
+    guarantee as ``run``, preventing DAR listing failures from leaving children
+    alive and holding pipes open.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the streaming timeout leaves the grandchild alive.
+    """
+    logger, command_logger, _ = _make_loggers(tmp_path)
+    runner = CommandRunner(logger=logger, command_logger=command_logger)
+    pid_file = tmp_path / "stream-grandchild.pid"
+    script_path = tmp_path / "spawn_stream_child.py"
+    script_path.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        f"pid_file = {str(pid_file)!r}\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pathlib.Path(pid_file).write_text(str(child.pid))\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+
+    start = time.monotonic()
+    result = runner.stream_command(
+        [sys.executable, str(script_path)],
+        lambda _line: None,
+        timeout=2,
+    )
+    elapsed = time.monotonic() - start
+
+    assert result.returncode == -1
+    assert elapsed < 15, f"Expected timeout ~2 s, took {elapsed:.1f} s"
+
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+    pytest.fail(f"streamed grandchild process {grandchild_pid} survived the timeout")
+
+
 def test_command_runner_completes_within_generous_timeout(tmp_path):
     """A fast command completes successfully when the timeout is generous."""
     logger, command_logger, _ = _make_loggers(tmp_path)

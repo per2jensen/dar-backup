@@ -5,13 +5,23 @@
 
 from __future__ import annotations
 
+import json
+import signal
+from pathlib import Path
+from unittest.mock import MagicMock
+
 import pytest
 
+import dar_backup.resource_monitor as resource_monitor
 from dar_backup.resource_monitor import (
     ProcessSnapshot,
+    ResourceMonitorError,
     RootIdentity,
+    _JsonDocumentWriter,
+    _SignalController,
     _collect_scoped_processes,
     _parse_meminfo,
+    _read_host_memory,
 )
 
 
@@ -88,3 +98,111 @@ def test_collect_scoped_processes_detects_pid_reuse() -> None:
     )
 
     assert scoped is None
+
+
+def test_json_document_writer_streams_and_refuses_overwrite(
+    tmp_path: Path,
+) -> None:
+    """Write an incremental JSON document and never overwrite an existing file.
+
+    The goal is to prove samples are flushed one at a time, the summary is
+    valid JSON, and a second writer cannot clobber an existing output.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the document is malformed or overwrite is allowed.
+    """
+    output = tmp_path / "monitor.json"
+    writer = _JsonDocumentWriter(output)
+    writer.begin({"session": "test"})
+    writer.write_sample({"elapsed": 1})
+    writer.write_sample({"elapsed": 2})
+    writer.finalize({"status": "complete"})
+
+    document = json.loads(output.read_text(encoding="utf-8"))
+    assert document["metadata"]["session"] == "test"
+    assert document["samples"] == [{"elapsed": 1}, {"elapsed": 2}]
+    assert document["summary"]["status"] == "complete"
+
+    with pytest.raises(ResourceMonitorError, match="Refusing to overwrite"):
+        _JsonDocumentWriter(output)
+
+
+def test_read_host_memory_missing_proc_reports_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report an unreadable /proc/meminfo instead of failing with an OSError.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the OS error escapes.
+    """
+    monkeypatch.setattr(
+        resource_monitor.Path,
+        "read_text",
+        MagicMock(side_effect=OSError("proc unavailable")),
+    )
+
+    with pytest.raises(ResourceMonitorError, match="Could not read host memory"):
+        _read_host_memory()
+
+
+def test_read_host_memory_malformed_proc_reports_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Report malformed /proc/meminfo contents as a monitor error.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If malformed data is accepted or escapes as ValueError.
+    """
+    monkeypatch.setattr(
+        resource_monitor.Path,
+        "read_text",
+        MagicMock(return_value="MemTotal: many kB\nMemAvailable: 1 kB\n"),
+    )
+
+    with pytest.raises(ResourceMonitorError, match="Invalid host memory"):
+        _read_host_memory()
+
+
+def test_signal_controller_restores_previous_handlers() -> None:
+    """Restore the exact signal handlers replaced during monitoring.
+
+    The goal is to ensure installing the monitor cannot permanently alter the
+    caller's SIGINT and SIGTERM behavior.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a previous handler is not restored.
+    """
+    previous_int = signal.getsignal(signal.SIGINT)
+    previous_term = signal.getsignal(signal.SIGTERM)
+    controller = _SignalController()
+
+    controller.install()
+    try:
+        assert signal.getsignal(signal.SIGINT) is not previous_int
+        assert signal.getsignal(signal.SIGTERM) is not previous_term
+    finally:
+        controller.close()
+
+    assert signal.getsignal(signal.SIGINT) is previous_int
+    assert signal.getsignal(signal.SIGTERM) is previous_term

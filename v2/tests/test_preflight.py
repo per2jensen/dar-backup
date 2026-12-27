@@ -251,3 +251,46 @@ def test_preflight_fails_when_manager_mount_source_is_wrong(
     assert any("MANAGER_DB_DIR mount identity mismatch" in error for error in errors)
     assert "source-that-cannot-match" in capsys.readouterr().out
     assert sentinel.read_text(encoding="utf-8") == "must remain untouched"
+
+
+def test_preflight_fails_when_par2_mount_source_is_wrong(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Reject a configured PAR2 directory on the wrong mounted source.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the PAR2 mount mismatch is ignored.
+    """
+    backup_dir = tmp_path / "backups"
+    backup_d_dir = tmp_path / "backup.d"
+    test_restore_dir = tmp_path / "restore"
+    par2_dir = tmp_path / "par2"
+    for directory in (backup_dir, backup_d_dir, test_restore_dir, par2_dir):
+        directory.mkdir()
+
+    config_file = tmp_path / "dar.conf"
+    write_config(
+        config_file,
+        backup_dir,
+        backup_d_dir,
+        test_restore_dir,
+        par2_enabled="true",
+    )
+    config_settings = ConfigSettings(str(config_file))
+    config_settings.par2_dir = str(par2_dir)
+    config_settings.par2_dir_mount_source = "source-that-cannot-match"
+
+    errors: list[str] = []
+    ok = preflight_check(make_args(), config_settings, errors_out=errors)
+
+    assert ok is False
+    assert any("PAR2_DIR mount identity mismatch" in error for error in errors)
+    assert "source-that-cannot-match" in capsys.readouterr().out

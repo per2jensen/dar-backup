@@ -916,6 +916,12 @@ def main() -> None:
     cleanup_started_at = datetime.now(UTC)
     try:
         if args.alternate_archive_dir:
+            if os.path.islink(args.alternate_archive_dir):
+                logger.error(
+                    "Alternate archive directory must not be a symlink: %s",
+                    args.alternate_archive_dir,
+                )
+                sys.exit(1)
             error = validate_directory(args.alternate_archive_dir, "Alternate archive directory", require_write=False)
             if error:
                 logger.error(f"{error}, exiting")

@@ -276,6 +276,7 @@ def list_catalogs(backup_def: str, config_settings: ConfigSettings, suppress_out
 
     archive_names: List[str] = []
     archive_lines: List[str] = []
+    seen_archive_names: set[str] = set()
 
     def on_line(line: str) -> None:
         line = line.strip()
@@ -283,7 +284,11 @@ def list_catalogs(backup_def: str, config_settings: ConfigSettings, suppress_out
             return
         parts = line.split("\t")
         if len(parts) >= 3:
-            archive_names.append(parts[2].strip())
+            archive_name = parts[2].strip()
+            if not archive_name or archive_name in seen_archive_names:
+                return
+            seen_archive_names.add(archive_name)
+            archive_names.append(archive_name)
             archive_lines.append(line)
 
     result = _runner().stream_command(command, on_line, timeout=timeout)

@@ -867,6 +867,67 @@ def test_cleanup_alternate_dir_not_directory_exits(monkeypatch, caplog, tmp_path
     assert "Alternate archive directory exists but is not a directory" in caplog.text
 
 
+def test_cleanup_alternate_dir_symlink_rejected(monkeypatch, caplog, tmp_path):
+    """Reject a symlinked alternate archive directory.
+
+    The goal is to prevent cleanup from being redirected through a symlink
+    when an operator selects an alternate archive location.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        caplog: Logging capture fixture.
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the symlinked directory is accepted.
+    """
+    import dar_backup.cleanup as cleanup
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real_dir, target_is_directory=True)
+
+    class DummyConfig:
+        logfile_location = "/tmp/dar-backup.log"
+        logfile_max_bytes = 1000
+        logfile_backup_count = 1
+        backup_dir = "/tmp/backup"
+        backup_d_dir = "/tmp/backup.d"
+        diff_age = 1
+        incr_age = 1
+        config = {}
+        command_capture_max_bytes = 1024
+        command_timeout_secs = 30
+
+    test_logger = logging.getLogger("cleanup_test_symlink_dir")
+    test_logger.setLevel(logging.ERROR)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["cleanup", "--alternate-archive-dir", str(link), "--test-mode"],
+    )
+    monkeypatch.setattr(cleanup.argcomplete, "autocomplete", lambda *a, **k: None)
+    monkeypatch.setattr(cleanup, "ConfigSettings", lambda _path: DummyConfig())
+    monkeypatch.setattr(cleanup, "init_logging", lambda *a, **k: (test_logger, "/dev/null"))
+    monkeypatch.setattr(cleanup, "get_logger", lambda **_k: test_logger)
+    monkeypatch.setattr(cleanup, "CommandRunner", lambda *a, **k: MagicMock())
+    monkeypatch.setattr(cleanup, "requirements", lambda *_a, **_k: None)
+    monkeypatch.setattr(cleanup, "print_aligned_settings", lambda *a, **k: None)
+
+    caplog.set_level(logging.ERROR, logger="cleanup_test_symlink_dir")
+
+    with pytest.raises(SystemExit) as exc:
+        cleanup.main()
+
+    assert exc.value.code == 1
+    assert "must not be a symlink" in caplog.text
+
+
 def test_cleanup_specific_archives_rejects_unsafe_name(monkeypatch, caplog):
     import dar_backup.cleanup as cleanup
 

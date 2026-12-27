@@ -1728,6 +1728,56 @@ def test_list_catalogs_success_parses_suppressed(tmp_path):
     assert "adef_FULL_2025-01-01" in result.stdout
 
 
+def test_list_catalogs_ignores_partial_rows_and_deduplicates(tmp_path, capsys):
+    """Ignore malformed rows and collapse duplicate catalog entries.
+
+    The goal is to ensure a partially corrupt catalog listing cannot produce
+    duplicate stdout entries or mislead later PITR selection.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If partial rows are emitted or duplicates remain.
+    """
+    from dar_backup.manager import list_catalogs
+    from dar_backup.command_runner import CommandResult
+
+    backup_def = "example"
+    db_path = tmp_path / f"{backup_def}.db"
+    db_path.touch()
+    config = SimpleNamespace(
+        backup_dir=tmp_path,
+        manager_db_dir=None,
+        command_timeout_secs=None,
+    )
+    raw_lines = [
+        "archive #",
+        "partial row",
+        "1\t/path\tadef_FULL_2025-01-01",
+        "1\t/duplicate\tadef_FULL_2025-01-01",
+    ]
+
+    def fake_stream(cmd, callback, *, timeout=None):
+        for line in raw_lines:
+            callback(line)
+        return CommandResult(0, "", "")
+
+    with patch("dar_backup.manager.runner") as mock_runner, \
+         patch("dar_backup.manager.logger", new=MagicMock()):
+        mock_runner.stream_command.side_effect = fake_stream
+        result = list_catalogs(backup_def, config)
+
+    assert result.returncode == 0
+    out_lines = capsys.readouterr().out.strip().splitlines()
+    assert out_lines == ["adef_FULL_2025-01-01"]
+    assert result.stdout.count("adef_FULL_2025-01-01") == 1
+
+
 def test_get_db_dir_prefers_manager_db_dir():
     from dar_backup.manager import get_db_dir
 
