@@ -64,6 +64,8 @@ Do not skip its plan-approval requirements.
 
 ### -h and --help must work in the usual terse unix style
 
+Always give a user the option to use -h or --help to learn what a script's purpose is.
+
 ## Python Code Style
 
 ### Type Hints
@@ -105,7 +107,12 @@ Do not skip its plan-approval requirements.
 
 - No monkeypatching unless necessary to simulate OS errors. Clearly explain when monkeypatching is used.
 - Positive and negative test cases to prove added/modified/deleted functionality.
-
+- In each test's doc string, explain in easy to understand prose what the goal of the test is.
+>Example:
+>|Test name | Description |
+>|---|---|
+>| test_diff_incr_refuse_incomplete_reference_archive | Provide a FULL or DIFF base with .1.dar present but .2.dar missing or corrupt. DIFF/INCR must >stop before invoking DAR, including when --alternate-reference-archive is used. This prevents creating an archive against an incomplete chain. |
+  
 ### Logging
 
 - Use the standard `logging` module — never `print()` for diagnostic output
