@@ -37,6 +37,42 @@ def test_parse_mountinfo_valid_nested_mounts_decodes_fields() -> None:
     ]
 
 
+def test_parse_mountinfo_decodes_tab_newline_and_backslash_escapes() -> None:
+    """Decode control-character and backslash escapes while ignoring malformed lines.
+
+    The goal is to prove that mount paths containing tab, newline, or backslash
+    characters round-trip correctly and that incomplete mountinfo rows are
+    skipped rather than misparsed.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If escapes are decoded incorrectly or malformed lines parsed.
+    """
+    contents = (
+        "30 1 0:30 / /mnt/tab\\011end rw - ext4 /dev/disk\\134name rw\n"
+        "31 1 0:31 / /mnt/new\\012line rw - tmpfs tmpfs rw\n"
+        "malformed line without a separator\n"
+        "32 1 - ext4 too-short\n"
+    )
+
+    identities = parse_mountinfo(contents)
+
+    assert identities == [
+        MountIdentity(
+            target="/mnt/tab\tend",
+            source="/dev/disk\\name",
+            filesystem_type="ext4",
+        ),
+        MountIdentity(
+            target="/mnt/new\nline",
+            source="tmpfs",
+            filesystem_type="tmpfs",
+        ),
+    ]
+
+
 def test_parse_mountinfo_empty_contents_raises_value_error() -> None:
     """Reject empty mount table input instead of treating it as no mounts.
 

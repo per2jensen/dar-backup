@@ -1,6 +1,7 @@
 import logging
 import os
 import sqlite3
+import sys
 from contextlib import closing
 from typing import Any
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, mock_open
 import subprocess
 from datetime import datetime
 from dar_backup.dar_backup import ReportedRestoreTargetError, restore_backup, RestoreError
+from dar_backup.command_runner import CommandRunner
 from pathlib import Path 
 import pytest
 
@@ -1901,10 +1903,6 @@ def test_restore_backup_raises_if_restore_dir_none(tmp_path):
             restore_backup(backup_name, config, restore_dir=None, darrc="darrc")
 
 
-
-
-import sys
-
 def test_main_fails_when_definition_file_missing(tmp_path):
     bad_def_dir = tmp_path / "missing_dir"
     logfile_path = tmp_path / "dar-backup.log"
@@ -3332,3 +3330,195 @@ def test_perform_backup_par2_size_partial_when_one_file_missing(env):
         assert captured_metrics[0].get("par2_size_bytes") == 2048, (
             "par2_size_bytes must reflect the partial sum (2048) from the one measurable file"
         )
+
+
+def _install_fake_dar_for_restoretest_batches(
+    bin_dir: Path,
+    invocation_log: Path,
+    *,
+    fail_multi: bool,
+) -> None:
+    """Install a fake ``dar`` that logs each restore batch's selected-file count.
+
+    Args:
+        bin_dir: Directory to place the executable ``dar`` script in.
+        invocation_log: File where each invocation's ``-g`` count is appended.
+        fail_multi: Whether multi-file batches should exit nonzero.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If the fake executable cannot be written or made executable.
+    """
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    dar_path = bin_dir / "dar"
+    dar_path.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "count = sum(1 for argument in sys.argv[1:] if argument == '-g')\n"
+        f"with Path({str(invocation_log)!r}).open('a', encoding='utf-8') as log_file:\n"
+        "    log_file.write(f'{count}\\n')\n"
+        f"raise SystemExit(1 if {fail_multi!r} and count > 1 else 0)\n",
+        encoding="utf-8",
+    )
+    dar_path.chmod(0o755)
+
+
+def _run_restoretest_batches_with_fake_dar(
+    work_dir: Path,
+    restore_dir: Path,
+    files: list[str],
+    *,
+    fail_multi: bool,
+) -> tuple[db.BatchedRestoreResult, list[int]]:
+    """Run restore-test batching against a real fake-dar subprocess.
+
+    Args:
+        work_dir: Isolated directory for the fake binary and invocation log.
+        restore_dir: Restore destination directory.
+        files: Archive-relative paths to batch-restore.
+        fail_multi: Whether the fake DAR fails multi-file batches.
+
+    Returns:
+        Batched restore result and the observed per-invocation ``-g`` counts.
+
+    Raises:
+        OSError: If the fake executable, invocation log, or environment update fails.
+    """
+    bin_dir = work_dir / "fake-bin"
+    invocation_log = work_dir / "dar-invocations.log"
+    _install_fake_dar_for_restoretest_batches(
+        bin_dir,
+        invocation_log,
+        fail_multi=fail_multi,
+    )
+    args = SimpleNamespace(
+        darrc=str(work_dir / "darrc"),
+        verbose=False,
+        preserve_ownership=False,
+        ignore_ownership=False,
+    )
+    config = SimpleNamespace(
+        test_restore_dir=str(restore_dir),
+        command_timeout_secs=30,
+        restore_ownership=False,
+    )
+    runner = CommandRunner(
+        logger=logging.getLogger("test_dar_backup.restoretest_batches"),
+        command_logger=logging.getLogger("test_dar_backup.restoretest_batches.commands"),
+    )
+    original_path = os.environ.get("PATH", "")
+    previous_runner = db.runner
+    try:
+        os.environ["PATH"] = (
+            f"{bin_dir}{os.pathsep}{original_path}"
+            if original_path
+            else str(bin_dir)
+        )
+        db.runner = runner
+        result = db.restore_test_files_in_batches(
+            args,
+            str(work_dir / "archive"),
+            files,
+            config,
+        )
+    finally:
+        db.runner = previous_runner
+        os.environ["PATH"] = original_path
+
+    counts = [
+        int(line)
+        for line in invocation_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    return result, counts
+
+
+def test_restore_test_files_in_batches_reports_stale_cleanup_failure(
+    tmp_path: Path,
+) -> None:
+    """Exclude and report a selected path whose stale destination cannot be removed.
+
+    The goal is to prove that one cleanup failure is recorded with its path
+    while other selected files still proceed through batching.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the cleanup failure is not reported or other files are lost.
+    """
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    restore_dir = work_dir / "restore"
+    stale_destination = restore_dir / "data" / "stale.txt"
+    stale_destination.mkdir(parents=True)
+    files = ["data/stale.txt", "data/ok.txt"]
+
+    result, counts = _run_restoretest_batches_with_fake_dar(
+        work_dir,
+        restore_dir,
+        files,
+        fail_multi=False,
+    )
+
+    assert counts == [1]
+    assert result.restored_files == frozenset({"data/ok.txt"})
+    assert set(result.cleanup_errors) == {"data/stale.txt"}
+    assert result.cleanup_errors["data/stale.txt"] != ""
+    assert stale_destination.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("fail_multi", "expected_restored"),
+    [
+        (False, "all"),
+        (True, "last-batch-only"),
+    ],
+)
+def test_restore_test_files_in_batches_respects_boundary_and_failure(
+    tmp_path: Path,
+    fail_multi: bool,
+    expected_restored: str,
+) -> None:
+    """Split 101 files into 100+1 batches and exclude failed batches from success.
+
+    The goal is to prove that the configured batch size is honored and that a
+    failed batch's paths are left for per-file retry instead of being reported
+    as restored.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        fail_multi: Whether the fake DAR rejects multi-file batches.
+        expected_restored: Which paths should be reported as restored.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If batch boundaries or failure classification are wrong.
+    """
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    restore_dir = work_dir / "restore"
+    restore_dir.mkdir()
+    files = [f"data/file{index:03d}.txt" for index in range(101)]
+
+    result, counts = _run_restoretest_batches_with_fake_dar(
+        work_dir,
+        restore_dir,
+        files,
+        fail_multi=fail_multi,
+    )
+
+    assert counts == [100, 1]
+    if expected_restored == "all":
+        assert result.restored_files == frozenset(files)
+    else:
+        assert result.restored_files == frozenset({files[-1]})
+    assert result.cleanup_errors == {}

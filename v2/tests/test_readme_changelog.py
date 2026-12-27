@@ -301,6 +301,72 @@ def test_doc_unknown_name_lists_available(cli_runner, real_docs):
     assert "getting-started" in result.stderr
 
 
+def test_doc_accepts_bundled_name_with_spaces(cli_runner, real_docs):
+    """A valid bundled doc name containing spaces must still print successfully.
+
+    Args:
+        cli_runner: Subprocess CLI runner fixture.
+        real_docs: Fixture that copies the real documentation into the package layout.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the spaced doc name is not printed.
+    """
+    spaced_doc = PKG_DIR / "doc" / "spaced note.md"
+    spaced_doc.write_text("# Spaced documentation\n", encoding="utf-8")
+    try:
+        result = cli_runner(["--doc", "spaced note"])
+    finally:
+        spaced_doc.unlink(missing_ok=True)
+
+    assert result.returncode == 0
+    assert "Spaced documentation" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "name_kind",
+    ["absolute", "parent_traversal", "dot_component"],
+)
+def test_doc_rejects_names_with_path_components(
+    cli_runner,
+    tmp_path: Path,
+    name_kind: str,
+) -> None:
+    """Reject doc names that could read a Markdown file outside the docs directory.
+
+    The goal is to prove that absolute paths and relative path components cannot
+    escape the bundled documentation directory.
+
+    Args:
+        cli_runner: Subprocess CLI runner fixture.
+        tmp_path: Temporary directory provided by pytest.
+        name_kind: Kind of unsafe path name to submit.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an unsafe name is accepted or leaks a file.
+    """
+    sentinel = "OUTSIDE_DOCUMENT_SENTINEL"
+    outside = tmp_path / "outside.md"
+    outside.write_text(f"# {sentinel}\n", encoding="utf-8")
+    if name_kind == "absolute":
+        name = str(tmp_path / "outside")
+    elif name_kind == "parent_traversal":
+        name = "../outside"
+    else:
+        name = ".."
+
+    result = cli_runner(["--doc", name])
+
+    assert result.returncode != 0
+    assert sentinel not in result.stdout
+    assert "Invalid doc name" in result.stderr
+
+
 def test_doc_completer_returns_all_docs(real_docs):
     """_doc_completer with empty prefix must return all available doc names."""
     from dar_backup.dar_backup import _doc_completer

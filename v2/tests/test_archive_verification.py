@@ -15,6 +15,8 @@ import pytest
 from dar_backup.archive_verification import ArchiveEntry
 from dar_backup.archive_verification import ArchiveVerificationError
 from dar_backup.archive_verification import _iter_xml_entries
+from dar_backup.archive_verification import _verify_restored_file
+from dar_backup.archive_verification import build_parser
 from dar_backup.archive_verification import parse_size
 from dar_backup.archive_verification import resolve_archive_path
 from dar_backup.archive_verification import restore_selected_entries
@@ -23,6 +25,7 @@ from dar_backup.archive_verification import main
 from dar_backup.archive_verification import _write_summary_atomic
 from dar_backup.command_runner import CommandRunner
 from dar_backup.command_runner import CommandResult
+from dar_backup.restore_target_safety import RestoreTargetHandle
 
 pytestmark = pytest.mark.unit
 
@@ -532,6 +535,104 @@ def test_restore_selected_entries_batch_failure_falls_back_per_file(
     assert sum(command.count("-g") == 1 for command in runner.commands) == 2
 
 
+def test_verify_restored_file_accepts_matching_regular_file(tmp_path: Path) -> None:
+    """Accept a restored regular file whose byte count matches the archive entry.
+
+    The goal is to prove that a correctly restored regular file still passes
+    per-file verification.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the matching regular file is not accepted.
+    """
+    restored = tmp_path / "data" / "file.bin"
+    restored.parent.mkdir()
+    restored.write_bytes(b"12345")
+    target_handle = RestoreTargetHandle(
+        requested_path=str(tmp_path),
+        canonical_path=str(tmp_path),
+        directory_fd=-1,
+        dar_root=str(tmp_path),
+    )
+
+    result = _verify_restored_file(target_handle, ArchiveEntry("data/file.bin", 5))
+
+    assert result.status == "RESTORED"
+    assert result.error is None
+
+
+def test_verify_restored_file_rejects_symlink_with_matching_size(
+    tmp_path: Path,
+) -> None:
+    """Fail closed when the restored path is a symlink instead of a regular file.
+
+    The goal is to prove that a matching symlink target size cannot make a
+    non-regular restored path count as successfully restored.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the symlink is treated as a restored file.
+    """
+    real_file = tmp_path / "real.bin"
+    real_file.write_bytes(b"12345")
+    restored = tmp_path / "data" / "file.bin"
+    restored.parent.mkdir()
+    restored.symlink_to(real_file)
+    target_handle = RestoreTargetHandle(
+        requested_path=str(tmp_path),
+        canonical_path=str(tmp_path),
+        directory_fd=-1,
+        dar_root=str(tmp_path),
+    )
+
+    result = _verify_restored_file(target_handle, ArchiveEntry("data/file.bin", 5))
+
+    assert result.status == "FAILED"
+    assert result.error is not None
+    assert "not a regular file" in result.error
+
+
+def test_verify_restored_file_rejects_directory(tmp_path: Path) -> None:
+    """Fail closed when the restored path is a directory.
+
+    The goal is to prove that only regular files can pass per-file restore
+    verification.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the directory is treated as a restored file.
+    """
+    restored = tmp_path / "data" / "file.bin"
+    restored.mkdir(parents=True)
+    target_handle = RestoreTargetHandle(
+        requested_path=str(tmp_path),
+        canonical_path=str(tmp_path),
+        directory_fd=-1,
+        dar_root=str(tmp_path),
+    )
+
+    result = _verify_restored_file(target_handle, ArchiveEntry("data/file.bin", 5))
+
+    assert result.status == "FAILED"
+    assert result.error is not None
+    assert "not a regular file" in result.error
+
+
 def test_main_interrupt_emits_clean_failure_summary(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -776,3 +877,121 @@ def test_write_summary_atomic_replace_failure_cleans_temp(
 
     leftovers = list(tmp_path.glob(".summary.json.*.tmp"))
     assert leftovers == []
+
+
+def test_archive_verification_parser_accepts_valid_numeric_boundaries() -> None:
+    """Parse the smallest valid file count and size bounds.
+
+    The goal is to prove that the CLI accepts the documented lower boundary
+    values for file count and size filters.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If valid boundary values are rejected or misparsed.
+    """
+    parser = build_parser()
+
+    args = parser.parse_args(
+        [
+            "archive",
+            "--restore-dir",
+            "restore",
+            "--files",
+            "1",
+            "--min-size",
+            "0",
+            "--max-size",
+            "1KiB",
+        ]
+    )
+
+    assert args.files == 1
+    assert args.min_size == 0
+    assert args.max_size == 1024
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "expected_message"),
+    [
+        ("--files", "0", "must be at least 1"),
+        ("--files", "not-a-number", "must be an integer"),
+        ("--min-size", "-1", "non-negative"),
+        ("--min-size", "1XB", "unsupported unit"),
+        ("--max-size", "-5", "non-negative"),
+    ],
+)
+def test_archive_verification_cli_rejects_invalid_numeric_arguments(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: str,
+    value: str,
+    expected_message: str,
+) -> None:
+    """Reject invalid numeric CLI values before touching the archive.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+        option: Option receiving the invalid value.
+        value: Invalid option value.
+        expected_message: Diagnostic text expected in stderr.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an invalid numeric value is not rejected.
+    """
+    with pytest.raises(SystemExit) as raised:
+        main(
+            [
+                str(tmp_path / "archive"),
+                "--restore-dir",
+                str(tmp_path / "restore"),
+                option,
+                value,
+            ]
+        )
+
+    assert raised.value.code == 2
+    assert expected_message in capsys.readouterr().err
+
+
+def test_archive_verification_cli_rejects_min_size_above_max_size(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Return a clean failure summary when minimum size exceeds maximum size.
+
+    The goal is to prove that the semantic size-range error is reported as a
+    structured ARGUMENT failure rather than a traceback or archive probe.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the size-range failure is not reported cleanly.
+    """
+    exit_code = main(
+        [
+            str(tmp_path / "missing-archive"),
+            "--restore-dir",
+            str(tmp_path / "restore"),
+            "--min-size",
+            "2MB",
+            "--max-size",
+            "1MB",
+        ]
+    )
+
+    summary = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert summary["status"] == "FAILURE"
+    assert summary["errors"][0]["phase"] == "ARGUMENT"
+    assert "--min-size must not exceed --max-size" in summary["errors"][0]["message"]

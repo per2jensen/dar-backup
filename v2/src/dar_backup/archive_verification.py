@@ -592,7 +592,14 @@ def _verify_restored_file(
             error=f"restored path is unavailable: {exc}",
         )
 
-    if stat.S_ISREG(restored_stat.st_mode) and restored_stat.st_size != entry.size_bytes:
+    if not stat.S_ISREG(restored_stat.st_mode):
+        return FileRestoreResult(
+            entry=entry,
+            status="FAILED",
+            error="restored path is not a regular file",
+        )
+
+    if restored_stat.st_size != entry.size_bytes:
         return FileRestoreResult(
             entry=entry,
             status="FAILED",

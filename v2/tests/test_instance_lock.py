@@ -263,6 +263,80 @@ def test_acquire_instance_lock_real_subprocess_blocks_then_succeeds(
     assert after_release.returncode == 0, after_release.stderr
 
 
+def test_acquire_instance_lock_equivalent_config_paths_share_lock(
+    tmp_path: Path,
+) -> None:
+    """Equivalent config-path spellings must contend for the same lock.
+
+    The goal is to prove that symlinked or ``..``-containing paths to the same
+    configuration cannot bypass an active lock, while a different configuration
+    still gets its own independent lock.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an alias bypasses the lock or a distinct config conflicts.
+    """
+    configured_lock_dir = tmp_path / "locks"
+    configured_lock_dir.mkdir()
+    config_dir = tmp_path / "conf"
+    config_dir.mkdir()
+    config_path = config_dir / "dar-backup.conf"
+    config_path.write_text("[MISC]\n", encoding="utf-8")
+    alias_dir = tmp_path / "alias"
+    alias_dir.symlink_to(config_dir, target_is_directory=True)
+    equivalent_paths = [
+        str(alias_dir / "dar-backup.conf"),
+        str(tmp_path / "conf" / ".." / "conf" / "dar-backup.conf"),
+    ]
+    parent_lock = acquire_instance_lock(str(config_path), str(configured_lock_dir))
+    child_script = (
+        "import sys\n"
+        "from dar_backup.instance_lock import InstanceLockHeldError, acquire_instance_lock\n"
+        "try:\n"
+        "    lock = acquire_instance_lock(sys.argv[1], sys.argv[2])\n"
+        "except InstanceLockHeldError:\n"
+        "    raise SystemExit(23)\n"
+        "lock.release()\n"
+    )
+
+    try:
+        for equivalent_path in equivalent_paths:
+            blocked = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    child_script,
+                    equivalent_path,
+                    str(configured_lock_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert blocked.returncode == 23, blocked.stderr
+
+        other_config = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                child_script,
+                str(tmp_path / "other.conf"),
+                str(configured_lock_dir),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert other_config.returncode == 0, other_config.stderr
+    finally:
+        parent_lock.release()
+
+
 def test_acquire_instance_lock_releases_after_holder_is_killed(
     tmp_path: Path,
 ) -> None:

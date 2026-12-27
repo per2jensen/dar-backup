@@ -3708,8 +3708,22 @@ def print_doc(name: str, pretty: bool = False) -> None:
         pretty: If True, render with rich Markdown formatting.
 
     Raises:
-        SystemExit: If the named doc cannot be found.
+        SystemExit: If the name contains path components or the doc cannot be found.
     """
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or name in {".", ".."}
+        or Path(name).name != name
+        or "/" in name
+        or "\\" in name
+    ):
+        print(
+            f"Invalid doc name '{name}': use a doc file stem without path separators.",
+            file=stderr,
+        )
+        raise SystemExit(1)
+
     candidates = [
         Path(__file__).parent / "doc" / f"{name}.md",
         Path.cwd() / "src" / "dar_backup" / "doc" / f"{name}.md",

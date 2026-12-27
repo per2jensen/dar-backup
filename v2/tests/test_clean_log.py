@@ -615,6 +615,55 @@ _DAR_LOG_CONTENT = (
 )
 
 
+def test_clean_log_file_preserves_group_readable_mode(tmp_path):
+    """Preserve the original access mode when rewriting a cleaned log file.
+
+    The goal is to prove that cleaning a group-readable log does not silently
+    downgrade it to an owner-only temporary-file mode.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the original group-readable mode is not preserved.
+    """
+    log_file = tmp_path / "dar.log"
+    log_file.write_text(_DAR_LOG_CONTENT)
+    os.chmod(log_file, 0o640)
+
+    clean_log_module.clean_log_file(str(log_file))
+
+    assert stat.S_IMODE(log_file.stat().st_mode) == 0o640
+    assert "WARNING - Disk nearly full" in log_file.read_text()
+
+
+def test_clean_log_file_does_not_broaden_owner_only_mode(tmp_path):
+    """Keep owner-only log permissions owner-only after cleaning.
+
+    The goal is to prove that preserving the original mode never adds group or
+    other access bits to a private log file.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If owner-only permissions are broadened.
+    """
+    log_file = tmp_path / "dar.log"
+    log_file.write_text(_DAR_LOG_CONTENT)
+    os.chmod(log_file, 0o600)
+
+    clean_log_module.clean_log_file(str(log_file))
+
+    assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+
+
 def test_clean_log_file_in_process_removes_dar_lines(tmp_path, capsys):
     """
     Call clean_log_file() directly in-process.

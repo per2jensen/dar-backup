@@ -862,6 +862,145 @@ def test_cli_conflicting_pid_selectors_report_usage_error(
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("selector", "value", "expected_message"),
+    [
+        ("--pid", "0", "greater than zero"),
+        ("--pid", "-1", "greater than zero"),
+        ("--pid", "not-a-number", "must be an integer"),
+        ("--scope-pid", "0", "greater than zero"),
+    ],
+)
+def test_cli_invalid_pid_selector_reports_usage_error(
+    tmp_path: Path,
+    selector: str,
+    value: str,
+    expected_message: str,
+) -> None:
+    """Reject non-positive or non-integer PID selectors before monitoring.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+        selector: PID option being validated.
+        value: Invalid selector value.
+        expected_message: Diagnostic text expected in stderr.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the invalid selector is accepted.
+    """
+    output = tmp_path / "unused.json"
+
+    result = _run_monitor([selector, value, "--output", str(output)])
+
+    assert result.returncode == 2
+    assert expected_message in result.stderr
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("selector", ["--pid", "--scope-pid"])
+def test_cli_command_conflicts_with_pid_selector_reports_usage_error(
+    tmp_path: Path,
+    selector: str,
+) -> None:
+    """Reject a PID selector combined with a supervised command.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+        selector: PID option combined with the command.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the conflicting selectors are accepted.
+    """
+    output = tmp_path / "unused.json"
+
+    result = _run_monitor(
+        [
+            selector,
+            "123",
+            "--output",
+            str(output),
+            "--",
+            sys.executable,
+            "-c",
+            "pass",
+        ]
+    )
+
+    assert result.returncode == 2
+    assert "mutually exclusive" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_empty_command_after_delimiter_reports_usage_error(
+    tmp_path: Path,
+) -> None:
+    """Reject an empty supervised command after the ``--`` delimiter.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the empty command is accepted.
+    """
+    output = tmp_path / "unused.json"
+
+    result = _run_monitor(["--output", str(output), "--", ""])
+
+    assert result.returncode == 2
+    assert "command after -- must not be empty" in result.stderr
+    assert not output.exists()
+
+
+def test_cli_dangling_symlink_output_is_refused_without_creating_target(
+    tmp_path: Path,
+) -> None:
+    """Refuse a dangling output symlink without starting the target command.
+
+    Args:
+        tmp_path: Isolated pytest temporary directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the dangling symlink is accepted or its target created.
+    """
+    output = tmp_path / "output.json"
+    target = tmp_path / "target.json"
+    output.symlink_to(target)
+    marker = tmp_path / "target-started"
+
+    result = _run_monitor(
+        [
+            "--output",
+            str(output),
+            "--",
+            sys.executable,
+            "-c",
+            (
+                "from pathlib import Path; import sys; "
+                "Path(sys.argv[1]).write_text('started')"
+            ),
+            str(marker),
+        ]
+    )
+
+    assert result.returncode == 1
+    assert "Refusing to overwrite existing output file" in result.stderr
+    assert output.is_symlink()
+    assert not target.exists()
+    assert not marker.exists()
+
+
 def test_scope_missing_pid_reports_error_and_creates_no_file(
     tmp_path: Path,
 ) -> None:

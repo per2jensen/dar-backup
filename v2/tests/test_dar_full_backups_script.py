@@ -13,7 +13,7 @@ import pytest
 
 pytestmark = [pytest.mark.integration, pytest.mark.smoke]
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dar-full-backups.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "dar-backups.sh"
 
 _FAKE_DAR_BACKUP = """#!/usr/bin/env python3
 import json
@@ -167,7 +167,7 @@ def test_help_option_prints_usage_without_accessing_backup_system(
     completed = _run_script(environment, [help_option])
 
     assert completed.returncode == 0
-    assert "Usage: dar-full-backups.sh" in completed.stdout
+    assert "Usage: dar-backups.sh" in completed.stdout
     assert "--backup-type TYPE" in completed.stdout
     assert "DAR_BACKUP_CONFIG_FILE" in completed.stdout
     assert "configuration file is not readable" not in completed.stderr
@@ -232,7 +232,7 @@ def test_invalid_arguments_exit_two_before_startup_checks(
 
     assert completed.returncode == 2
     assert expected_error in completed.stderr
-    assert "Usage: dar-full-backups.sh" in completed.stderr
+    assert "Usage: dar-backups.sh" in completed.stderr
     assert "configuration file is not readable" not in completed.stderr
     assert _read_commands(log_file) == []
 

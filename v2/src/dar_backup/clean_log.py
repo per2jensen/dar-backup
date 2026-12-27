@@ -21,6 +21,7 @@ If a rerex is matched, the entire line is removed (change in v2-beta-0.6.19).
 import argparse
 import re
 import os
+import stat
 import sys
 import tempfile
 
@@ -158,6 +159,7 @@ def clean_log_file(log_file_path: str, dry_run: bool = False) -> None:
         return
 
     dir_name = os.path.dirname(os.path.abspath(log_file_path))
+    original_permissions = stat.S_IMODE(os.stat(log_file_path).st_mode) & 0o777
     tmp_fd, temp_file_path = tempfile.mkstemp(
         dir=dir_name, prefix=os.path.basename(log_file_path) + "."
     )
@@ -165,6 +167,7 @@ def clean_log_file(log_file_path: str, dry_run: bool = False) -> None:
     what = f"writing temp file '{temp_file_path}'"
     try:
         with os.fdopen(tmp_fd, "w") as outfile, open(log_file_path, errors="ignore") as infile:
+            os.fchmod(outfile.fileno(), original_permissions)
             for line in infile:
                 if not _should_remove_line(line):
                     outfile.write(line.rstrip() + "\n")

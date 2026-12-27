@@ -356,7 +356,7 @@ exit "$result"
 
 ### Scheduled FULL, DIFF, and INCR backup helper
 
-The repository includes [`dar-full-backups.sh`](../scripts/dar-full-backups.sh) for systemd services that run a FULL, DIFF, or INCR backup for every discovered definition. Despite its historical name, one helper handles all three backup types and can replace separate per-type scripts. No manual definition list is required: the script calls `dar-backup --list-definitions` and runs each returned definition sequentially in its own process to limit peak memory use.
+The repository includes [`dar-backups.sh`](../scripts/dar-backups.sh) for systemd services that run a FULL, DIFF, or INCR backup for every discovered definition. One helper handles all three backup types and can replace separate per-type scripts. No manual definition list is required: the script calls `dar-backup --list-definitions` and runs each returned definition sequentially in its own process to limit peak memory use.
 
 Every backup invocation must explicitly select `--backup-type`; there is no default, so accidentally starting a large FULL backup is prevented:
 
@@ -367,12 +367,12 @@ Every backup invocation must explicitly select `--backup-type`; there is no defa
 For example:
 
 ```bash
-dar-full-backups.sh --backup-type -F
-dar-full-backups.sh --backup-type --differential-backup
-dar-full-backups.sh --backup-type -I
+dar-backups.sh --backup-type -F
+dar-backups.sh --backup-type --differential-backup
+dar-backups.sh --backup-type -I
 ```
 
-Run `dar-full-backups.sh -h` or `dar-full-backups.sh --help` to print usage without consulting the config, executable, or backup definitions. A missing, invalid, or duplicate backup type, an unknown option, or an extra argument exits `2` before startup checks and never starts a backup.
+Run `dar-backups.sh -h` or `dar-backups.sh --help` to print usage without consulting the config, executable, or backup definitions. A missing, invalid, or duplicate backup type, an unknown option, or an extra argument exits `2` before startup checks and never starts a backup.
 
 With a valid backup type, the helper fails before running any backup if the config is unreadable, the executable is unavailable, definition discovery fails, or discovery returns no definitions. The normal run requires read access to `BACKUP.D_DIR`; an unreadable directory produces a clear error instead of a Python traceback. Exit status `0` and `2` are accepted per definition; `2` is logged as a non-fatal soft failure. Any other status is logged as a hard failure, remaining definitions are still attempted, and the script exits `1` after the loop if at least one definition had a hard failure.
 
@@ -384,12 +384,12 @@ Defaults match the root `/opt/dar-backup` layout:
 Install the helper and reference it from the service:
 
 ```bash
-sudo install -m 0755 v2/scripts/dar-full-backups.sh /usr/local/sbin/dar-full-backups.sh
+sudo install -m 0755 v2/scripts/dar-backups.sh /usr/local/sbin/dar-backups.sh
 ```
 
 ```ini
 [Service]
 Type=oneshot
 TimeoutStartSec=0
-ExecStart=/usr/local/sbin/dar-full-backups.sh --backup-type -F
+ExecStart=/usr/local/sbin/dar-backups.sh --backup-type -F
 ```
