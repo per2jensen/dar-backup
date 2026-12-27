@@ -2784,6 +2784,31 @@ def perform_backup(
             metrics["archive_name"] = os.path.basename(backup_file)
 
             if archive_exists(backup_file):
+                existing_inventory = inspect_archive_slices(backup_file)
+                if not existing_inventory.is_contiguous_from_one:
+                    defects: list[str] = []
+                    if existing_inventory.missing_numbers:
+                        defects.append(
+                            f"missing slice number(s): {', '.join(str(n) for n in existing_inventory.missing_numbers)}"
+                        )
+                    if existing_inventory.duplicate_numbers:
+                        defects.append(
+                            f"duplicate slice number(s): {', '.join(str(n) for n in existing_inventory.duplicate_numbers)}"
+                        )
+                    if existing_inventory.invalid_numbers:
+                        defects.append(
+                            f"invalid slice number(s): {', '.join(str(n) for n in existing_inventory.invalid_numbers)}"
+                        )
+                    msg = (
+                        f"Existing archive '{backup_file}' is incomplete: {', '.join(defects)}. "
+                        "Remove or repair the partial slices before retrying."
+                    )
+                    logger.error(msg)
+                    results.append((msg, 1))
+                    metrics["error_summary"] = msg
+                    metrics["failed_phase"] = "DAR"
+                    success = False
+                    continue
                 msg = (
                     "ALREADY_CURRENT: "
                     f"Backup file {backup_file}.1.dar already exists. Skipping backup [1]."
@@ -2807,6 +2832,19 @@ def perform_backup(
                         logger.error(msg)
                         results.append((msg, 1))
                         continue
+                    reference_inventory = inspect_archive_slices(latest_base_backup)
+                    if not reference_inventory.is_contiguous_from_one:
+                        missing_reference = (
+                            ", ".join(str(n) for n in reference_inventory.missing_numbers)
+                            or "unknown"
+                        )
+                        msg = (
+                            f"Alternate reference archive '{latest_base_backup}' is incomplete "
+                            f"(missing slice number(s): {missing_reference}). Refusing to start {backup_type} backup."
+                        )
+                        logger.error(msg)
+                        results.append((msg, 1))
+                        continue
                 else:
                     base_backups = sorted(
                         [
@@ -2825,6 +2863,19 @@ def perform_backup(
                         continue
                     latest_base_backup = os.path.join(config_settings.backup_dir, base_backups[-1].rsplit('.', 2)[0])
                     metrics["reference_archive_name"] = os.path.basename(latest_base_backup)
+                    reference_inventory = inspect_archive_slices(latest_base_backup)
+                    if not reference_inventory.is_contiguous_from_one:
+                        missing_reference = (
+                            ", ".join(str(n) for n in reference_inventory.missing_numbers)
+                            or "unknown"
+                        )
+                        msg = (
+                            f"Reference archive '{latest_base_backup}' is incomplete "
+                            f"(missing slice number(s): {missing_reference}). Refusing to start {backup_type} backup."
+                        )
+                        logger.error(msg)
+                        results.append((msg, 1))
+                        continue
 
             # Generate the backup command
             command = create_backup_command(backup_type, backup_file, args.darrc, backup_definition_path, latest_base_backup)

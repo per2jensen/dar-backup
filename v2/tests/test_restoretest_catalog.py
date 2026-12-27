@@ -1,10 +1,17 @@
 """Tests for disk-backed DAR XML and slicing reconciliation."""
 
+# Ruff's S101 rule is inappropriate for pytest assertions.
+# ruff: noqa: S101
+
 import logging
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from dar_backup.command_runner import CommandResult
+from dar_backup.command_runner import CommandRunner
 from dar_backup.restoretest_catalog import (
     CatalogRecord,
     DarCatalogueError,
@@ -16,6 +23,59 @@ from dar_backup.restoretest_catalog import (
 pytestmark = pytest.mark.unit
 
 _FIXTURE_ROOT = Path(__file__).parent / "fixtures" / "dar"
+
+
+class _CaptureFailureRunner(CommandRunner):
+    """CommandRunner test double that succeeds for XML and fails for slicing.
+
+    Args:
+        xml_text: Raw XML catalogue text delivered line by line.
+    """
+
+    def __init__(self, xml_text: str) -> None:
+        """Initialize the runner with its XML capture payload.
+
+        Args:
+            xml_text: Raw XML catalogue text delivered line by line.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        super().__init__(
+            logger=logging.getLogger("test_restoretest_catalog.capture.main"),
+            command_logger=logging.getLogger("test_restoretest_catalog.capture.commands"),
+        )
+        self.xml_text = xml_text
+
+    def stream_command(
+        self,
+        cmd: list[str],
+        line_callback: Callable[[str], None],
+        *,
+        timeout: int | None = None,
+    ) -> CommandResult:
+        """Feed a valid XML capture, then fail the slicing capture.
+
+        Args:
+            cmd: DAR command argument list.
+            line_callback: Callback receiving decoded stdout lines.
+            timeout: Timeout value accepted for interface compatibility.
+
+        Returns:
+            A synthetic successful XML result or failed slicing result.
+
+        Raises:
+            None.
+        """
+        del timeout
+        if "-Txml" in cmd:
+            for line in self.xml_text.splitlines():
+                line_callback(line)
+            return CommandResult(0, "", "")
+        return CommandResult(1, "", "slicing capture failed")
 
 
 def _index_slice_coverage_records(
@@ -135,6 +195,57 @@ def test_catalog_index_reconciles_saved_payload_and_ignores_nonpayload_states(
     assert report.mapped_saved_files == 1
     assert report.data_slices == frozenset({1, 2})
     assert report.non_data_slices == frozenset({3})
+
+
+def test_load_archive_capture_failure_cleans_artifacts_and_preserves_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail a slicing capture while retaining XML and slicing diagnostics.
+
+    The goal is to prove that a failed DAR slicing listing removes the temporary
+    database and raw capture files, while still reporting the DAR version and
+    bounded XML and slicing excerpts needed to diagnose the failure.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If cleanup or diagnostics are incomplete.
+    """
+    xml_path = tmp_path / "catalogue.xml"
+    _write_catalogue(xml_path)
+    xml_text = xml_path.read_text(encoding="utf-8")
+
+    # Isolate tempfile.mkstemp so cleanup assertions are deterministic and the
+    # test cannot leave artifacts in the host temporary directory.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(DarCatalogueError) as raised:
+        with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+            index.load_archive(
+                "example_FULL_2026-01-01",
+                _CaptureFailureRunner(xml_text),
+                frozenset({1, 2}),
+            )
+
+    message = str(raised.value)
+    assert "slicing listing failed" in message
+    assert "DAR version=" in message
+    assert "XML excerpt:" in message
+    assert "slicing excerpt:" in message
+
+    artifacts = [
+        path
+        for path in tmp_path.iterdir()
+        if path.name.startswith("dar-backup-catalog-")
+        or path.name.startswith("dar-backup-catalog")
+    ]
+    assert artifacts == []
 
 
 def test_catalog_index_missing_saved_payload_mapping_raises(tmp_path: Path) -> None:

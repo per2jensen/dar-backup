@@ -3,6 +3,7 @@ import tempfile
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -879,6 +880,55 @@ def test_command_runner_real_timeout_kills_process(tmp_path):
 
     assert result.returncode == -1
     assert elapsed < 15, f"Expected timeout ~2 s, took {elapsed:.1f} s"
+
+
+def test_command_runner_timeout_kills_descendant_process_group(
+    tmp_path: Path,
+) -> None:
+    """Kill an entire descendant process tree when a command times out.
+
+    The goal is to prove that a timeout does not merely terminate the direct
+    child while leaving grandchildren alive and holding the output pipes open.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the timeout returns late or leaves the grandchild alive.
+    """
+    logger, command_logger, _ = _make_loggers(tmp_path)
+    runner = CommandRunner(logger=logger, command_logger=command_logger)
+    pid_file = tmp_path / "grandchild.pid"
+    script_path = tmp_path / "spawn_and_sleep.py"
+    script_path.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        f"pid_file = {str(pid_file)!r}\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "pathlib.Path(pid_file).write_text(str(child.pid))\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+
+    start = time.monotonic()
+    result = runner.run([sys.executable, str(script_path)], timeout=2)
+    elapsed = time.monotonic() - start
+
+    assert result.returncode == -1
+    assert elapsed < 15, f"Expected timeout ~2 s, took {elapsed:.1f} s"
+
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+
+    pytest.fail(f"grandchild process {grandchild_pid} survived the timeout")
 
 
 def test_command_runner_completes_within_generous_timeout(tmp_path):

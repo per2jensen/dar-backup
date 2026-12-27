@@ -589,7 +589,11 @@ class CommandRunner:
             try:
                 process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
-                process.kill()
+                pid = getattr(process, "pid", None)
+                if pid is not None:
+                    _killpg(pid)
+                else:
+                    process.kill()
                 # Drain streaming threads so the captured buffers are stable
                 # before they are read below.
                 for t in threads:

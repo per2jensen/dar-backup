@@ -54,6 +54,10 @@ from dar_backup.util import send_discord_message
 
 from dar_backup.command_runner import CommandRunner
 from dar_backup.command_runner import CommandResult
+from dar_backup.instance_lock import InstanceLock
+from dar_backup.instance_lock import InstanceLockError
+from dar_backup.instance_lock import InstanceLockHeldError
+from dar_backup.instance_lock import acquire_instance_lock
 
 logger = get_logger()
 runner: Optional[CommandRunner] = None
@@ -890,6 +894,23 @@ def main() -> None:
         send_discord_message(f"{ts} - cleanup: FAILURE - {msg}", config_settings=config_settings)
         sys.exit(1)
 
+    instance_lock: Optional[InstanceLock] = None
+    configured_lock_dir = getattr(config_settings, "lock_dir", None)
+    if os.getenv("PYTEST_CURRENT_TEST") and not isinstance(configured_lock_dir, str):
+        logger.debug(
+            "Skipping default cleanup lock in pytest without an explicit LOCK_DIR"
+        )
+    else:
+        try:
+            instance_lock = acquire_instance_lock(args.config_file, configured_lock_dir)
+            logger.debug("Cleanup instance lock acquired: %s", instance_lock.path)
+        except (InstanceLockError, InstanceLockHeldError) as exc:
+            msg = f"Cleanup could not acquire the backup instance lock: {exc}"
+            logger.exception(msg)
+            ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H:%M")
+            send_discord_message(f"{ts} - cleanup: FAILURE - {msg}", config_settings=config_settings)
+            sys.exit(1)
+
     cleanup_succeeded = True
     cleanup_run_id = str(uuid.uuid4())
     cleanup_started_at = datetime.now(UTC)
@@ -1011,7 +1032,12 @@ def main() -> None:
         logger.error(msg, exc_info=True)
         ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H:%M")
         send_discord_message(f"{ts} - cleanup: FAILURE - {msg}", config_settings=config_settings)
+        if instance_lock is not None:
+            instance_lock.release()
         sys.exit(1)
+
+    if instance_lock is not None:
+        instance_lock.release()
 
     # run POST scripts
     try:

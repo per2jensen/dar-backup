@@ -17,6 +17,10 @@ For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
 ### Fixed
 
+- **Partial or corrupt existing archives could be reported as already current** (`dar_backup.py`, `test_dar_backup.py`) — the existing-archive skip path now validates the complete slice inventory first. Missing, duplicate, or invalid slice numbers fail hard instead of returning `ALREADY_CURRENT`, and DIFF/INCR runs refuse an incomplete reference chain before starting DAR.
+- **Command timeouts killed only the direct child process** (`command_runner.py`, `test_command_runner.py`) — `CommandRunner.run()` now kills the entire descendant process group on timeout, preventing grandchildren from surviving and holding output pipes open.
+- **Cleanup did not use the per-config backup instance lock** (`cleanup.py`, `test_concurrent_backup.py`) — cleanup now acquires and releases the same deterministic instance lock as backup runs, serializing destructive cleanup against active backups for the same configuration.
+- **High-value recovery and metadata test coverage** (`test_archive_verification.py`, `test_restoretest_catalog.py`, `test_overwrite_restore_integration.py`, `test_metadata_fidelity.py`) — added coverage for archive-verification batch fallback, structured interrupt and unexpected-error summaries, restoretest-catalog capture cleanup and diagnostics, explicit retry after partial overwrite restores, and a root/VM-gated ACL/xattr/sparse/hardlink fidelity case.
 - **`--list-definitions` exposed an unreadable `BACKUP.D_DIR` as a Python traceback** (`dar_backup.py`, `test_dar_backup_additional_coverage.py`, `doc/cli-reference.md`) — directory enumeration permission failures are now converted into a clear `BACKUP.D_DIR is not readable` error and the CLI exits `127`.
 
 ## v2-1.1.13 - 2026-12-22

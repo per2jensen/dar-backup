@@ -2,6 +2,9 @@
 
 """Real-DAR integration coverage for in-place overwrite restores."""
 
+# Ruff's S101/S603/S607 rules are inappropriate for this real-DAR integration test.
+# ruff: noqa: S101, S603, S607
+
 import logging
 import os
 import stat
@@ -132,3 +135,75 @@ def test_real_dar_overwrite_restores_private_fake_home_in_place(
         if "Running restore command" in message
     )
     assert preflight_index < dar_index
+
+
+def test_partially_restored_target_requires_explicit_retry(
+    tmp_path: Path,
+) -> None:
+    """Require explicit overwrite authorization after an interrupted restore.
+
+    The goal is to simulate the leftover state from an interrupted overwrite
+    restore and prove that a later invocation refuses to reuse that target
+    unless the operator explicitly re-authorizes the overwrite.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a partially restored target is silently reused.
+    """
+    source = tmp_path / "source"
+    source.mkdir(mode=0o700)
+    (source / "profile.txt").write_text("restored version", encoding="utf-8")
+
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir(mode=0o700)
+    backup_name = "example_FULL_2026-07-26"
+    _create_archive(backup_dir / backup_name, source)
+
+    target = tmp_path / "restore"
+    target.mkdir()
+    (target / "profile.txt").write_text("partial old version", encoding="utf-8")
+
+    darrc = tmp_path / ".darrc"
+    darrc.write_text("restore-options:\n", encoding="utf-8")
+    config = SimpleNamespace(
+        backup_dir=str(backup_dir),
+        command_timeout_secs=60,
+    )
+    real_runner = CommandRunner(
+        logger=logging.getLogger("main_logger"),
+        command_logger=logging.getLogger("overwrite_retry_commands"),
+        default_timeout=60,
+    )
+    previous_runner = dar_backup_module.runner
+    previous_logger = dar_backup_module.logger
+    dar_backup_module.runner = real_runner
+    dar_backup_module.logger = logging.getLogger("main_logger")
+    try:
+        with pytest.raises(RestoreError, match="not empty"):
+            restore_backup(
+                backup_name,
+                config,
+                str(target),
+                str(darrc),
+                ignore_ownership=True,
+            )
+        assert (target / "profile.txt").read_text(encoding="utf-8") == "partial old version"
+
+        restore_backup(
+            backup_name,
+            config,
+            str(target),
+            str(darrc),
+            ignore_ownership=True,
+            overwrite_restore_target=True,
+        )
+    finally:
+        dar_backup_module.runner = previous_runner
+        dar_backup_module.logger = previous_logger
+
+    assert (target / "profile.txt").read_text(encoding="utf-8") == "restored version"

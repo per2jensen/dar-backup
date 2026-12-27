@@ -5,8 +5,10 @@
 # ruff: noqa: S101, S311
 
 import logging
+import json
 import random
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -17,9 +19,123 @@ from dar_backup.archive_verification import parse_size
 from dar_backup.archive_verification import resolve_archive_path
 from dar_backup.archive_verification import restore_selected_entries
 from dar_backup.archive_verification import select_random_entries
+from dar_backup.archive_verification import main
 from dar_backup.command_runner import CommandRunner
+from dar_backup.command_runner import CommandResult
 
 pytestmark = pytest.mark.unit
+
+
+class _ArchiveRestoreTestRunner(CommandRunner):
+    """CommandRunner test double that simulates batch and single-file DAR restores.
+
+    Args:
+        restore_dir: Directory below which selected files are materialized.
+        successful_sizes: Paths mapped to the byte size written on success.
+
+    Attributes:
+        restore_dir: Directory below which selected files are materialized.
+        successful_sizes: Paths mapped to the byte size written on success.
+        commands: Argument lists received by ``run``.
+    """
+
+    def __init__(
+        self,
+        restore_dir: Path,
+        successful_sizes: dict[str, int],
+    ) -> None:
+        """Initialize the test runner with its expected restore outcomes.
+
+        Args:
+            restore_dir: Directory below which selected files are materialized.
+            successful_sizes: Paths mapped to the byte size written on success.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        super().__init__(
+            logger=logging.getLogger("test_archive_verification.batch.main"),
+            command_logger=logging.getLogger("test_archive_verification.batch.commands"),
+        )
+        self.restore_dir = restore_dir
+        self.successful_sizes = successful_sizes
+        self.commands: list[list[str]] = []
+
+    def run(
+        self,
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> CommandResult:
+        """Simulate one DAR restore invocation.
+
+        A multi-file batch fails. A single selected file succeeds when its path
+        is in ``successful_sizes``; otherwise it fails.
+
+        Args:
+            cmd: DAR command argument list.
+            kwargs: Extra CommandRunner arguments, including pass_fds.
+
+        Returns:
+            Synthetic command result.
+
+        Raises:
+            ValueError: If a selected entry cannot be derived from the command.
+        """
+        self.commands.append(cmd)
+        selected_paths = [
+            cmd[index + 1]
+            for index, argument in enumerate(cmd)
+            if argument == "-g" and index + 1 < len(cmd)
+        ]
+        if len(selected_paths) > 1:
+            return CommandResult(1, "", "batch restore failed")
+        if not selected_paths:
+            raise ValueError("restore command contains no selected file")
+
+        selected_path = selected_paths[0]
+        expected_size = self.successful_sizes.get(selected_path)
+        if expected_size is None:
+            return CommandResult(1, "", "single restore failed")
+
+        restored_path = self.restore_dir / selected_path
+        restored_path.parent.mkdir(parents=True, exist_ok=True)
+        restored_path.write_bytes(b"x" * expected_size)
+        return CommandResult(0, "", "")
+
+
+def _raise_verification_interrupt(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], int]:
+    """Raise KeyboardInterrupt as though the operator pressed Ctrl-C.
+
+    Args:
+        args: Positional arguments accepted for interface compatibility.
+        kwargs: Keyword arguments accepted for interface compatibility.
+
+    Returns:
+        Never returns.
+
+    Raises:
+        KeyboardInterrupt: Always.
+    """
+    raise KeyboardInterrupt("simulated Ctrl-C")
+
+
+def _raise_verification_runtime_error(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], int]:
+    """Raise RuntimeError to simulate an unexpected verification failure.
+
+    Args:
+        args: Positional arguments accepted for interface compatibility.
+        kwargs: Keyword arguments accepted for interface compatibility.
+
+    Returns:
+        Never returns.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError("simulated internal failure")
 
 
 def _test_runner() -> CommandRunner:
@@ -261,3 +377,132 @@ def test_restore_selected_entries_refuses_existing_selected_path(
     assert result.status == "FAILED"
     assert existing.read_text(encoding="utf-8") == "keep me"
     assert result.files[0].status == "NOT_ATTEMPTED"
+
+
+def test_restore_selected_entries_batch_failure_falls_back_per_file(
+    tmp_path: Path,
+) -> None:
+    """Fall back to individual restores when a multi-file batch fails.
+
+    The goal is to prove that one failed file does not discard successful
+    restores from the same batch, and that every selected file receives a
+    precise per-file outcome.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If fallback outcomes are misclassified or lost.
+    """
+    restore_dir = tmp_path / "restore"
+    restore_dir.mkdir()
+    entries = [
+        ArchiveEntry(path="data/good.txt", size_bytes=5),
+        ArchiveEntry(path="data/bad.txt", size_bytes=3),
+    ]
+    runner = _ArchiveRestoreTestRunner(
+        restore_dir,
+        {"data/good.txt": 5},
+    )
+
+    result = restore_selected_entries(
+        archive_base="/unused/archive",
+        restore_dir=str(restore_dir),
+        entries=entries,
+        runner=runner,
+    )
+
+    assert result.status == "FAILED"
+    assert [file.status for file in result.files] == ["RESTORED", "FAILED"]
+    assert (restore_dir / "data" / "good.txt").read_bytes() == b"xxxxx"
+    assert not (restore_dir / "data" / "bad.txt").exists()
+    assert any("single restore failed" in error for error in result.errors)
+    assert any(len(command) > 1 and command.count("-g") == 2 for command in runner.commands)
+    assert sum(command.count("-g") == 1 for command in runner.commands) == 2
+
+
+def test_main_interrupt_emits_clean_failure_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Convert an operator interrupt into structured JSON rather than a traceback.
+
+    The goal is to ensure a Ctrl-C during verification still writes a complete
+    summary file with a stable INTERRUPTED phase and a nonzero exit status.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the summary is missing or the phase is wrong.
+    """
+    summary_path = tmp_path / "interrupt-summary.json"
+    monkeypatch.setattr(
+        "dar_backup.archive_verification._run_verification",
+        _raise_verification_interrupt,
+    )
+
+    exit_code = main(
+        [
+            str(tmp_path / "archive"),
+            "--restore-dir",
+            str(tmp_path / "restore"),
+            "--summary",
+            str(summary_path),
+        ]
+    )
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert exit_code == 1
+    assert summary["status"] == "FAILURE"
+    assert summary["errors"][0]["phase"] == "INTERRUPTED"
+    assert "simulated Ctrl-C" in summary["errors"][0]["message"]
+
+
+def test_main_unexpected_error_emits_clean_failure_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Convert an unexpected internal failure into structured JSON, not a traceback.
+
+    The goal is to ensure the CLI boundary reports a stable UNEXPECTED phase and
+    still writes the operator-selected summary.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the summary is missing or the phase is wrong.
+    """
+    summary_path = tmp_path / "unexpected-summary.json"
+    monkeypatch.setattr(
+        "dar_backup.archive_verification._run_verification",
+        _raise_verification_runtime_error,
+    )
+
+    exit_code = main(
+        [
+            str(tmp_path / "archive"),
+            "--restore-dir",
+            str(tmp_path / "restore"),
+            "--summary",
+            str(summary_path),
+        ]
+    )
+
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert exit_code == 1
+    assert summary["status"] == "FAILURE"
+    assert summary["errors"][0]["phase"] == "UNEXPECTED"
+    assert "simulated internal failure" in summary["errors"][0]["message"]

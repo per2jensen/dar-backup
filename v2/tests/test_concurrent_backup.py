@@ -346,3 +346,67 @@ def test_instance_lock_blocks_second_invocation(
     finally:
         holder.terminate()
         holder.wait()
+
+
+def test_cleanup_respects_backup_instance_lock(
+    setup_environment, env: EnvData
+) -> None:
+    """Prevent cleanup from deleting archives while a backup holds the same lock.
+
+    The goal is to verify that cleanup uses the same per-config instance lock as
+    backup runs, so it cannot race an active backup that may still be using its
+    reference archives.
+
+    Args:
+        setup_environment: Integration environment fixture.
+        env: Populated test environment.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If cleanup proceeds while the backup lock is held.
+    """
+    _disable_par2(env)
+    _configure_lock_directory(env)
+    lock_path = _derive_lock_path(env.config_file)
+
+    holder_script = (
+        f"import fcntl, sys, time\n"
+        f"fh = open({lock_path!r}, 'w')\n"
+        f"fcntl.flock(fh, fcntl.LOCK_EX)\n"
+        f"sys.stdout.write('locked\\n'); sys.stdout.flush()\n"
+        f"time.sleep(60)\n"
+    )
+    holder = subprocess.Popen(
+        ["python3", "-c", holder_script],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        holder.stdout.readline()
+
+        proc = subprocess.run(
+            [
+                "cleanup",
+                "--list",
+                "--config-file",
+                env.config_file,
+                "--log-stdout",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        assert proc.returncode == 1, (
+            f"Expected cleanup rc=1 (lock held), got rc={proc.returncode}\n"
+            f"stdout: {proc.stdout}\nstderr: {proc.stderr}"
+        )
+        combined_output = f"{proc.stdout}\n{proc.stderr}".lower()
+        assert "instance lock" in combined_output, (
+            f"Unexpected cleanup output:\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
+        )
+    finally:
+        holder.terminate()
+        holder.wait()

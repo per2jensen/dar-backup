@@ -452,6 +452,216 @@ def test_perform_backup_skips_incr_when_no_diff_backup(env):
 
 
 
+def test_perform_backup_partial_full_archive_fails_hard(tmp_path: Path) -> None:
+    """Fail hard instead of treating a partial FULL archive as already current.
+
+    The goal is to prove that a leftover slice set such as ``.1.dar`` plus
+    ``.3.dar``, where ``.2.dar`` is missing, can never be skipped as a soft
+    success and can never be mistaken for a restorable archive.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the partial archive is skipped or reported soft.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "test.dcf").write_text("-R /\n", encoding="utf-8")
+    date = datetime.now().strftime("%Y-%m-%d")
+    archive_base = backup_dir / f"test_FULL_{date}"
+    (backup_dir / f"{archive_base.name}.1.dar").write_bytes(b"partial")
+    (backup_dir / f"{archive_base.name}.3.dar").write_bytes(b"partial")
+
+    args = SimpleNamespace(
+        backup_definition="test.dcf",
+        alternate_reference_archive=None,
+        darrc=None,
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+    )
+
+    with patch("dar_backup.dar_backup.logger") as mock_logger:
+        results = perform_backup(args, config, "FULL", [])
+
+    assert len(results) == 1
+    assert results[0][1] == 1
+    assert "incomplete" in results[0][0]
+    assert "ALREADY_CURRENT" not in results[0][0]
+    mock_logger.error.assert_called_once()
+
+
+def test_perform_backup_catalog_failure_continues_to_next_definition(
+    tmp_path: Path,
+) -> None:
+    """Keep later definitions running when one catalog phase fails.
+
+    The goal is to prove that a clear catalog error is recorded for the failed
+    definition without stopping the remaining definitions in the same run.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the failed definition blocks later definitions.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "baddef.dcf").write_text("-R /\n", encoding="utf-8")
+    (backup_d_dir / "gooddef.dcf").write_text("-R /\n", encoding="utf-8")
+
+    args = SimpleNamespace(
+        backup_definition=None,
+        alternate_reference_archive=None,
+        darrc=None,
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+        par2_enabled=False,
+    )
+    completion_statuses: list[str] = []
+    captured_metrics: list[dict] = []
+
+    def catalog_outcome(
+        backup_file: str,
+        _config: SimpleNamespace,
+        _args: SimpleNamespace,
+    ) -> tuple[bool, tuple[str, int] | None]:
+        """Return a catalog failure for the bad definition only.
+
+        Args:
+            backup_file: Archive base path being registered.
+            _config: Unused configuration object.
+            _args: Unused CLI arguments object.
+
+        Returns:
+            Registration result and optional issue tuple.
+        """
+        if "baddef" in backup_file:
+            return False, ("Catalog entry not added", 1)
+        return True, None
+
+    def capture_metrics(metrics: dict, _config: SimpleNamespace) -> None:
+        """Capture finalized per-definition metrics.
+
+        Args:
+            metrics: Finalized metrics row.
+            _config: Unused configuration object.
+
+        Returns:
+            None.
+        """
+        captured_metrics.append(dict(metrics))
+
+    with patch(
+        "dar_backup.dar_backup.verify",
+        return_value=VerifyResult(passed=True, restore_test_passed=True, files_verified=1),
+    ), patch(
+        "dar_backup.dar_backup.generic_backup",
+        return_value=BackupResult(dar_exit_code=0, dar_stats={}),
+    ), patch(
+        "dar_backup.dar_backup.create_backup_command",
+        return_value=["dar", "-c"],
+    ), patch(
+        "dar_backup.dar_backup._register_backup_catalog",
+        side_effect=catalog_outcome,
+    ), patch(
+        "dar_backup.dar_backup._list_dar_slices",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.glob.glob",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.os.path.getsize",
+        return_value=1024,
+    ), patch(
+        "dar_backup.dar_backup.write_metrics_row",
+        side_effect=capture_metrics,
+    ), patch("dar_backup.dar_backup.logger"):
+        results = perform_backup(
+            args,
+            config,
+            "FULL",
+            [],
+            completion_statuses=completion_statuses,
+        )
+
+    assert any("Catalog entry not added" in message and code == 1 for message, code in results)
+    assert sorted(completion_statuses) == ["FAILURE", "SUCCESS"]
+    metrics_by_definition = {row["backup_definition"]: row for row in captured_metrics}
+    assert set(metrics_by_definition) == {"baddef", "gooddef"}
+    assert metrics_by_definition["baddef"]["catalog_updated"] == 0
+    assert metrics_by_definition["baddef"]["failed_phase"] == "CATALOG"
+    assert metrics_by_definition["gooddef"]["catalog_updated"] == 1
+
+
+@pytest.mark.parametrize("use_alternate_reference", [False, True])
+def test_perform_backup_diff_rejects_incomplete_reference(
+    tmp_path: Path,
+    use_alternate_reference: bool,
+) -> None:
+    """Refuse a DIFF backup whose FULL reference chain has missing slices.
+
+    The goal is to verify that a parent archive selected automatically, or
+    supplied through ``--alternate-reference-archive``, must be contiguous
+    before DAR is allowed to build a child archive against it.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        use_alternate_reference: Select the alternate-reference code path.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an incomplete reference is accepted.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "test.dcf").write_text("-R /\n", encoding="utf-8")
+    date = datetime.now().strftime("%Y-%m-%d")
+    archive_base = backup_dir / f"test_FULL_{date}"
+    (backup_dir / f"{archive_base.name}.1.dar").write_bytes(b"slice")
+    (backup_dir / f"{archive_base.name}.3.dar").write_bytes(b"slice")
+
+    args = SimpleNamespace(
+        backup_definition="test.dcf",
+        alternate_reference_archive=archive_base.name if use_alternate_reference else None,
+        darrc=None,
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+    )
+
+    with patch("dar_backup.dar_backup.logger") as mock_logger:
+        results = perform_backup(args, config, "DIFF", [])
+
+    assert len(results) == 1
+    assert results[0][1] == 1
+    assert "incomplete" in results[0][0]
+    assert "missing slice number(s): 2" in results[0][0]
+    mock_logger.error.assert_called_once()
+
+
 def test_perform_backup_handles_failed_verification(env):
     args = SimpleNamespace(
         backup_definition="test.dcf",
