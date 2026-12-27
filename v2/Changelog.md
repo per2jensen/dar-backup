@@ -17,11 +17,13 @@ For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 
 ### Fixed
 
+- **Command timeouts could kill the caller's process group** (`command_runner.py`, `test_command_runner.py`) — `CommandRunner.run()` now starts timed commands with `start_new_session=True` before using `_killpg()`, so a timeout only kills the timed-out command and its descendants instead of the pytest process group that launched it.
+- **Backup preflight crashed when PAR2 was enabled without PAR2_DIR** (`dar_backup.py`, `test_dar_backup_additional_coverage.py`) — preflight now treats an absent PAR2_DIR as unset instead of raising `AttributeError`, so missing-binary and version-check diagnostics are reported normally.
 - **Streaming commands could ignore their timeout while stdout stayed open** (`command_runner.py`, `test_command_runner.py`) — `CommandRunner.stream_command()` now installs a watchdog that kills the process group when the timeout expires before stdout closes.
 - **Clean-log could rewrite a hardlinked file still referenced elsewhere** (`clean_log.py`, `test_clean_log.py`) — hardlinked log files are now refused with a clear error, preserving all names pointing at the shared inode.
 - **Cleanup accepted a symlinked alternate archive directory** (`cleanup.py`, `test_cleanup.py`) — the alternate directory is now rejected before validation or deletion.
 - **Manager catalog listings could emit duplicate archive names** (`manager.py`, `test_manager.py`) — duplicate catalog rows are collapsed while malformed partial rows remain ignored.
-- **Backup preflight did not validate the PAR2 mount identity** (`dar_backup.py`, `test_preflight.py`) — configured PAR2 mount source/type mismatches now fail preflight before a probe file is written.
+- **Backup preflight treated a PAR2 mount mismatch as fatal** (`dar_backup.py`, `test_preflight.py`) — a mismatched PAR2 destination now surfaces as a non-fatal preflight warning while its write probe is skipped, preserving the verified archive as `WARNING` with `PAR2_PREFLIGHT_FAILED`.
 - **Third-round internal-contract coverage** (`test_resource_monitor_unit.py`, `test_archive_verification.py`, `test_restore_target_safety.py`, `test_preflight.py`) — added tests for incremental JSON output, missing or malformed host-memory data, summary-write failures, ACL inspection failures, and signal-handler restoration.
 - **Clean-log followed symlinked log paths during replacement** (`clean_log.py`, `test_clean_log.py`) — `clean_log_file` now refuses a symlinked log file with a clear error, leaving both the symlink and its target unchanged.
 - **Duplicate equally specific mount targets were silently accepted** (`mounts.py`, `test_mounts.py`) — `get_mount_identity` now fails closed when multiple distinct mounts report the same target, preventing a backup from validating against an arbitrary source.

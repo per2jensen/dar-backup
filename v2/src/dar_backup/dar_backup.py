@@ -2455,21 +2455,22 @@ def preflight_check(
             manager_mount_valid = False
 
     par2_mount_valid = True
+    par2_dir = getattr(config_settings, "par2_dir", None)
     expected_par2_source = getattr(config_settings, "par2_dir_mount_source", None)
     expected_par2_fstype = getattr(config_settings, "par2_dir_mount_fstype", None)
     if (
         config_settings.par2_enabled
-        and config_settings.par2_dir
+        and par2_dir
         and (expected_par2_source is not None or expected_par2_fstype is not None)
     ):
         par2_mount_error = validate_expected_mount(
             "PAR2_DIR",
-            config_settings.par2_dir,
+            par2_dir,
             expected_par2_source,
             expected_par2_fstype,
         )
         if par2_mount_error is not None:
-            errors.append(par2_mount_error)
+            warnings.append(par2_mount_error)
             par2_mount_valid = False
 
     # Write probes catch unavailable/stale mounts that may still pass os.access().
@@ -2480,8 +2481,8 @@ def preflight_check(
     probe_write("TEST_RESTORE_DIR", config_settings.test_restore_dir)
     if config_settings.manager_db_dir and manager_mount_valid:
         probe_write("MANAGER_DB_DIR", config_settings.manager_db_dir)
-    if config_settings.par2_enabled and config_settings.par2_dir and par2_mount_valid:
-        probe_write("PAR2_DIR", config_settings.par2_dir)
+    if config_settings.par2_enabled and par2_dir and par2_mount_valid:
+        probe_write("PAR2_DIR", par2_dir)
 
     # Binaries present
     for cmd in ("dar",):

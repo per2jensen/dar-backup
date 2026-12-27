@@ -448,6 +448,7 @@ class CommandRunner:
                     cwd=cwd,
                     env=cmd_env,
                     pass_fds=pass_fds,
+                    start_new_session=True,
                 )
                 pid = getattr(process, "pid", None)
                 if log_output:
