@@ -18,6 +18,7 @@ from dar_backup.restoretest_catalog import (
     RestoreTestCatalogIndex,
     parse_slicing_listing_evidence,
     parse_slicing_listing_line,
+    read_slicing_listing,
 )
 
 pytestmark = pytest.mark.unit
@@ -76,6 +77,64 @@ class _CaptureFailureRunner(CommandRunner):
                 line_callback(line)
             return CommandResult(0, "", "")
         return CommandResult(1, "", "slicing capture failed")
+
+
+class _MalformedXmlRunner(CommandRunner):
+    """CommandRunner test double that returns malformed XML successfully."""
+
+    def stream_command(
+        self,
+        cmd: list[str],
+        line_callback: Callable[[str], None],
+        *,
+        timeout: int | None = None,
+    ) -> CommandResult:
+        """Deliver malformed XML for the XML command and fail other commands.
+
+        Args:
+            cmd: DAR command argument list.
+            line_callback: Callback receiving decoded stdout lines.
+            timeout: Timeout value accepted for interface compatibility.
+
+        Returns:
+            A synthetic result.
+
+        Raises:
+            None.
+        """
+        del timeout
+        if "-Txml" in cmd:
+            for line in ["<DARArchive>", "<File name='broken'"]:
+                line_callback(line)
+            return CommandResult(0, "", "")
+        return CommandResult(1, "", "unexpected command")
+
+
+class _FailingStreamRunner(CommandRunner):
+    """CommandRunner test double whose streamed command always fails."""
+
+    def stream_command(
+        self,
+        cmd: list[str],
+        line_callback: Callable[[str], None],
+        *,
+        timeout: int | None = None,
+    ) -> CommandResult:
+        """Return a synthetic nonzero streaming result without output.
+
+        Args:
+            cmd: Command argument list.
+            line_callback: Callback receiving decoded stdout lines.
+            timeout: Timeout value accepted for interface compatibility.
+
+        Returns:
+            A synthetic failure result.
+
+        Raises:
+            None.
+        """
+        del cmd, line_callback, timeout
+        return CommandResult(1, "", "slicing failed")
 
 
 def _index_slice_coverage_records(
@@ -244,6 +303,84 @@ def test_load_archive_capture_failure_cleans_artifacts_and_preserves_diagnostics
         for path in tmp_path.iterdir()
         if path.name.startswith("dar-backup-catalog-")
         or path.name.startswith("dar-backup-catalog")
+    ]
+    assert artifacts == []
+
+
+def test_load_archive_malformed_xml_cleans_artifacts_and_reports_excerpt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail malformed XML capture while retaining diagnostics and cleaning up.
+
+    The goal is to prove that a syntactically invalid XML catalogue produces a
+    bounded diagnostic excerpt and leaves no temporary database or capture.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If cleanup or diagnostics are incomplete.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(DarCatalogueError) as raised:
+        with RestoreTestCatalogIndex(logging.getLogger(__name__)) as index:
+            index.load_archive(
+                "example_FULL_2026-01-01",
+                _MalformedXmlRunner(),
+                frozenset({1}),
+            )
+
+    message = str(raised.value)
+    assert "Could not parse DAR XML catalogue" in message
+    assert "XML excerpt:" in message
+    artifacts = [
+        path
+        for path in tmp_path.iterdir()
+        if path.name.startswith("dar-backup-catalog-")
+        or path.name.startswith("dar-backup-catalog")
+    ]
+    assert artifacts == []
+
+
+def test_read_slicing_listing_capture_failure_cleans_temp_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove the standalone slicing capture even when DAR fails.
+
+    The goal is to ensure the raw temporary slicing file is never left behind
+    after a failed listing command.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the temporary capture remains on disk.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(DarCatalogueError, match="slicing listing failed"):
+        read_slicing_listing(
+            "example_FULL_2026-01-01",
+            _FailingStreamRunner(),
+            logging.getLogger(__name__),
+            timeout=5,
+        )
+
+    artifacts = [
+        path
+        for path in tmp_path.iterdir()
+        if path.name.startswith("dar-backup-slicing-")
     ]
     assert artifacts == []
 

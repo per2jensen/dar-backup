@@ -119,6 +119,14 @@ def clean_log_file(log_file_path: str, dry_run: bool = False) -> None:
         print(f"File '{log_file_path}' not found!")
         sys.exit(127)
 
+    if os.path.islink(log_file_path):
+        print(
+            f"Refusing to clean symlinked log file '{log_file_path}'. "
+            "Clean the real target file instead.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     if not os.access(log_file_path, os.R_OK):
         print(f"No read permission for '{log_file_path}'")
         sys.exit(1)

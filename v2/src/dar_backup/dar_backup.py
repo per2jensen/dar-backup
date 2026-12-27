@@ -2936,7 +2936,7 @@ def perform_backup(
             _t1 = datetime.now(UTC)
             verify_result = verify(args, backup_file, backup_definition_path, config_settings, run_id=run_id)
             metrics["verify_duration_secs"] = (datetime.now(UTC) - _t1).total_seconds()
-            metrics["verify_passed"] = 1  # archive integrity passed (no exception raised)
+            metrics["verify_passed"] = 1 if verify_result.passed else 0
             metrics["restore_test_passed"] = (
                 1 if verify_result.restore_test_passed is True
                 else 0 if verify_result.restore_test_passed is False

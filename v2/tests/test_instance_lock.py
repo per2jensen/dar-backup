@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import pwd
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -260,3 +261,53 @@ def test_acquire_instance_lock_real_subprocess_blocks_then_succeeds(
 
     after_release = subprocess.run(command, capture_output=True, text=True, check=False)
     assert after_release.returncode == 0, after_release.stderr
+
+
+def test_acquire_instance_lock_releases_after_holder_is_killed(
+    tmp_path: Path,
+) -> None:
+    """Allow immediate reacquisition after a lock-holding process crashes.
+
+    The goal is to prove that the operating system releases the lock when its
+    owner is killed, so a crashed backup cannot permanently block cleanup or a
+    later backup.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the lock remains held after the holder is killed.
+    """
+    configured_lock_dir = tmp_path / "locks"
+    configured_lock_dir.mkdir()
+    config_path = tmp_path / "dar-backup.conf"
+
+    holder_script = (
+        "import sys, time\n"
+        "from dar_backup.instance_lock import acquire_instance_lock\n"
+        "lock = acquire_instance_lock(sys.argv[1], sys.argv[2])\n"
+        "print('locked', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            holder_script,
+            str(config_path),
+            str(configured_lock_dir),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline().strip() == "locked"
+
+    os.kill(holder.pid, signal.SIGKILL)
+    holder.wait()
+
+    replacement = acquire_instance_lock(str(config_path), str(configured_lock_dir))
+    replacement.release()

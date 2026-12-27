@@ -425,6 +425,37 @@ def test_clean_log_rejects_outside_log_dir(tmp_path, logger):
     assert "outside allowed directory" in error_output
 
 
+def test_clean_log_file_refuses_symlink(tmp_path, capsys):
+    """Refuse a symlinked log path without modifying its real target.
+
+    The goal is to prove that clean-log never follows a symlink when replacing
+    the cleaned file, preventing accidental writes through an unexpected path.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the symlink or target is modified.
+    """
+    target = tmp_path / "target.log"
+    target.write_text("INFO - <File keep.txt>\n", encoding="utf-8")
+    link = tmp_path / "link.log"
+    link.symlink_to(target)
+
+    with pytest.raises(SystemExit) as raised:
+        clean_log_module.clean_log_file(str(link))
+
+    captured = capsys.readouterr()
+    assert raised.value.code == 1
+    assert "symlinked" in captured.err
+    assert link.is_symlink()
+    assert target.read_text(encoding="utf-8") == "INFO - <File keep.txt>\n"
+
+
 def test_clean_log_file_missing_file(tmp_path, capsys):
     missing_path = tmp_path / "missing.log"
     with pytest.raises(SystemExit) as exc:

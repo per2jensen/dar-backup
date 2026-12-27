@@ -77,6 +77,37 @@ def test_get_mount_identity_nested_path_selects_most_specific_mount(
     assert identity.target == str(tmp_path / "mounted")
 
 
+def test_get_mount_identity_duplicate_targets_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Reject equally specific duplicate mounts instead of guessing.
+
+    The goal is to ensure a backup never validates against an arbitrary mount
+    when the kernel reports multiple identical targets with different sources.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the ambiguous mount is silently accepted.
+    """
+    target = tmp_path / "mounted" / "backups"
+    target.mkdir(parents=True)
+    mount_root = str(tmp_path / "mounted")
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"21 20 0:2 / {mount_root} rw - nfs4 server:/one rw\n"
+        f"22 21 0:3 / {mount_root} rw - nfs4 server:/two rw\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="ambiguous mount identity"):
+        get_mount_identity(str(target), str(mountinfo))
+
+
 def test_validate_expected_mount_current_identity_passes(tmp_path: Path) -> None:
     """Accept the actual kernel-reported source and filesystem type.
 

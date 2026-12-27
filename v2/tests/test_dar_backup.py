@@ -610,6 +610,131 @@ def test_perform_backup_catalog_failure_continues_to_next_definition(
     assert metrics_by_definition["gooddef"]["catalog_updated"] == 1
 
 
+def test_perform_backup_verify_failure_continues_to_next_definition(
+    tmp_path: Path,
+) -> None:
+    """Keep later definitions running when one verification phase fails.
+
+    The goal is to prove that a failed VERIFY phase is recorded independently
+    and does not prevent later definitions from completing their own pipeline.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the failed definition blocks later definitions.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "baddef.dcf").write_text("-R /\n", encoding="utf-8")
+    (backup_d_dir / "gooddef.dcf").write_text("-R /\n", encoding="utf-8")
+
+    args = SimpleNamespace(
+        backup_definition=None,
+        alternate_reference_archive=None,
+        darrc=None,
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+        par2_enabled=False,
+    )
+    completion_statuses: list[str] = []
+    captured_metrics: list[dict] = []
+
+    def verification_outcome(
+        _args: SimpleNamespace,
+        backup_file: str,
+        _definition_path: str,
+        _config: SimpleNamespace,
+        **kwargs: Any,
+    ) -> VerifyResult:
+        """Return a failed verification for the bad definition only.
+
+        Args:
+            _args: Unused CLI arguments object.
+            backup_file: Archive base path being verified.
+            _definition_path: Unused definition file path.
+            _config: Unused configuration object.
+            kwargs: Additional keyword arguments.
+
+        Returns:
+            Failed result for baddef, successful result for gooddef.
+        """
+        del kwargs
+        if "baddef" in backup_file:
+            return VerifyResult(
+                passed=False,
+                restore_test_passed=False,
+                files_verified=0,
+            )
+        return VerifyResult(
+            passed=True,
+            restore_test_passed=True,
+            files_verified=1,
+        )
+
+    def capture_metrics(metrics: dict, _config: SimpleNamespace) -> None:
+        """Capture finalized per-definition metrics.
+
+        Args:
+            metrics: Finalized metrics row.
+            _config: Unused configuration object.
+
+        Returns:
+            None.
+        """
+        captured_metrics.append(dict(metrics))
+
+    with patch(
+        "dar_backup.dar_backup.verify",
+        side_effect=verification_outcome,
+    ), patch(
+        "dar_backup.dar_backup.generic_backup",
+        return_value=BackupResult(dar_exit_code=0, dar_stats={}),
+    ), patch(
+        "dar_backup.dar_backup.create_backup_command",
+        return_value=["dar", "-c"],
+    ), patch(
+        "dar_backup.dar_backup._register_backup_catalog",
+        return_value=(True, None),
+    ), patch(
+        "dar_backup.dar_backup._list_dar_slices",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.glob.glob",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.os.path.getsize",
+        return_value=1024,
+    ), patch(
+        "dar_backup.dar_backup.write_metrics_row",
+        side_effect=capture_metrics,
+    ), patch("dar_backup.dar_backup.logger"):
+        results = perform_backup(
+            args,
+            config,
+            "FULL",
+            [],
+            completion_statuses=completion_statuses,
+        )
+
+    assert any("Verification of" in message and code == 1 for message, code in results)
+    assert sorted(completion_statuses) == ["FAILURE", "SUCCESS"]
+    metrics_by_definition = {row["backup_definition"]: row for row in captured_metrics}
+    assert set(metrics_by_definition) == {"baddef", "gooddef"}
+    assert metrics_by_definition["baddef"]["failed_phase"] == "VERIFY"
+    assert metrics_by_definition["baddef"]["verify_passed"] == 0
+    assert metrics_by_definition["gooddef"]["failed_phase"] is None
+    assert metrics_by_definition["gooddef"]["verify_passed"] == 1
+
+
 @pytest.mark.parametrize("use_alternate_reference", [False, True])
 def test_perform_backup_diff_rejects_incomplete_reference(
     tmp_path: Path,

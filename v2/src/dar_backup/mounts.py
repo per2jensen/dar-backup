@@ -104,7 +104,25 @@ def get_mount_identity(
 
     if not matches:
         raise ValueError(f"no containing mount found for '{resolved_path}'")
-    return max(matches, key=lambda item: item[0])[1]
+
+    longest_length = max(length for length, _identity in matches)
+    most_specific = [identity for length, identity in matches if length == longest_length]
+    unique_identities = {
+        (identity.target, identity.source, identity.filesystem_type)
+        for identity in most_specific
+    }
+    if len(unique_identities) > 1:
+        details = ", ".join(
+            f"{identity.target} ({identity.source}, {identity.filesystem_type})"
+            for identity in sorted(
+                most_specific,
+                key=lambda item: (item.target, item.source, item.filesystem_type),
+            )
+        )
+        raise ValueError(
+            f"ambiguous mount identity for '{resolved_path}': {details}"
+        )
+    return most_specific[0]
 
 
 def validate_expected_mount(

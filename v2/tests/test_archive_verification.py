@@ -106,6 +106,113 @@ class _ArchiveRestoreTestRunner(CommandRunner):
         return CommandResult(0, "", "")
 
 
+class _VerificationCommandRunner(CommandRunner):
+    """CommandRunner test double for full verification flow tests.
+
+    Args:
+        restore_dir: Directory below which selected files are materialized.
+        listing_lines: XML lines delivered for a DAR listing command.
+        listing_returncode: Synthetic DAR listing exit status.
+        restored_size: Byte size written by simulated restore commands. When
+            None, no restore files are written.
+    """
+
+    def __init__(
+        self,
+        restore_dir: Path,
+        listing_lines: list[str],
+        listing_returncode: int,
+        restored_size: int | None = None,
+    ) -> None:
+        """Initialize the runner with listing and restore behavior.
+
+        Args:
+            restore_dir: Directory below which selected files are materialized.
+            listing_lines: XML lines delivered for a DAR listing command.
+            listing_returncode: Synthetic DAR listing exit status.
+            restored_size: Byte size written by simulated restore commands.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        super().__init__(
+            logger=logging.getLogger("test_archive_verification.full.main"),
+            command_logger=logging.getLogger("test_archive_verification.full.commands"),
+        )
+        self.restore_dir = restore_dir
+        self.listing_lines = listing_lines
+        self.listing_returncode = listing_returncode
+        self.restored_size = restored_size
+
+    def run(
+        self,
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> CommandResult:
+        """Simulate integrity and restore commands.
+
+        Args:
+            cmd: Command argument list.
+            kwargs: Extra CommandRunner arguments.
+
+        Returns:
+            Synthetic command result.
+
+        Raises:
+            None.
+        """
+        del kwargs
+        if "-t" in cmd:
+            return CommandResult(0, "", "")
+        if "-x" in cmd:
+            selected_paths = [
+                cmd[index + 1]
+                for index, argument in enumerate(cmd)
+                if argument == "-g" and index + 1 < len(cmd)
+            ]
+            if self.restored_size is not None:
+                for selected_path in selected_paths:
+                    restored_path = self.restore_dir / selected_path
+                    restored_path.parent.mkdir(parents=True, exist_ok=True)
+                    restored_path.write_bytes(b"x" * self.restored_size)
+            return CommandResult(0, "", "")
+        return CommandResult(1, "", "unexpected command")
+
+    def stream_command(
+        self,
+        cmd: list[str],
+        line_callback: Any,
+        *,
+        timeout: int | None = None,
+    ) -> CommandResult:
+        """Simulate a DAR XML listing command.
+
+        Args:
+            cmd: Command argument list.
+            line_callback: Callback receiving decoded output lines.
+            timeout: Timeout value accepted for interface compatibility.
+
+        Returns:
+            Synthetic listing result.
+
+        Raises:
+            None.
+        """
+        del timeout
+        if "-Txml" in cmd:
+            for line in self.listing_lines:
+                line_callback(line)
+            return CommandResult(
+                self.listing_returncode,
+                "",
+                "synthetic listing failure",
+            )
+        return CommandResult(1, "", "unexpected listing command")
+
+
 def _raise_verification_interrupt(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], int]:
     """Raise KeyboardInterrupt as though the operator pressed Ctrl-C.
 
@@ -506,3 +613,117 @@ def test_main_unexpected_error_emits_clean_failure_summary(
     assert summary["status"] == "FAILURE"
     assert summary["errors"][0]["phase"] == "UNEXPECTED"
     assert "simulated internal failure" in summary["errors"][0]["message"]
+
+
+def test_main_listing_failure_after_integrity_emits_clean_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Report a listing failure after integrity passes without leaving temp files.
+
+    The goal is to ensure a DAR listing failure is classified as `LISTING`
+    rather than an unhandled error, and that the temporary XML listing is
+    removed.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the summary phase or cleanup is wrong.
+    """
+    archive = tmp_path / "archive"
+    Path(f"{archive}.1.dar").write_bytes(b"archive")
+    restore_dir = tmp_path / "restore"
+    restore_dir.mkdir()
+    runner = _VerificationCommandRunner(
+        restore_dir=restore_dir,
+        listing_lines=[],
+        listing_returncode=1,
+    )
+    monkeypatch.setattr(
+        "dar_backup.archive_verification.CommandRunner",
+        lambda *args, **kwargs: runner,
+    )
+
+    exit_code = main(
+        [
+            str(archive),
+            "--restore-dir",
+            str(restore_dir),
+        ]
+    )
+
+    summary = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert summary["status"] == "FAILURE"
+    assert summary["selection"]["reason"] == "LISTING_FAILED"
+    assert summary["errors"][0]["phase"] == "LISTING"
+    assert not list(tmp_path.glob("archive-verification-*.xml"))
+
+
+def test_main_restored_size_mismatch_fails_that_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Detect a successful DAR restore whose file has the wrong byte count.
+
+    The goal is to prove that archive verification catches truncation even when
+    the DAR restore command exits zero.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+        monkeypatch: Pytest monkeypatch fixture.
+        capsys: Captured stdout and stderr fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the size mismatch is not reported.
+    """
+    archive = tmp_path / "archive"
+    Path(f"{archive}.1.dar").write_bytes(b"archive")
+    restore_dir = tmp_path / "restore"
+    restore_dir.mkdir()
+    xml_lines = [
+        '<?xml version="1.0"?>',
+        "<DARArchive>",
+        '<Directory name="data">',
+        '<File name="file.bin" size="5 o"/>',
+        "</Directory>",
+        "</DARArchive>",
+    ]
+    runner = _VerificationCommandRunner(
+        restore_dir=restore_dir,
+        listing_lines=xml_lines,
+        listing_returncode=0,
+        restored_size=3,
+    )
+    monkeypatch.setattr(
+        "dar_backup.archive_verification.CommandRunner",
+        lambda *args, **kwargs: runner,
+    )
+
+    exit_code = main(
+        [
+            str(archive),
+            "--restore-dir",
+            str(restore_dir),
+        ]
+    )
+
+    summary = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert summary["restore"]["status"] == "FAILED"
+    assert summary["restore"]["restored_files"] == 0
+    assert summary["restore"]["failed_files"] == 1
+    assert summary["files"][0]["path"] == "data/file.bin"
+    assert summary["files"][0]["status"] == "FAILED"
+    assert "expected 5" in summary["files"][0]["error"]

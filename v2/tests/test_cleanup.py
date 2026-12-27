@@ -30,6 +30,29 @@ date_40_days_ago  = (datetime.now() - timedelta(days=40)).strftime('%Y-%m-%d')
 date_100_days_ago = (datetime.now() - timedelta(days=100)).strftime('%Y-%m-%d')
 
 
+def test_disk_free_bytes_oserror_returns_none(monkeypatch):
+    """Treat an unqueryable filesystem as missing diagnostics, not a cleanup failure.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the helper propagates the OSError.
+    """
+    import dar_backup.cleanup as cleanup
+
+    monkeypatch.setattr(
+        cleanup.shutil,
+        "disk_usage",
+        MagicMock(side_effect=OSError("filesystem unavailable")),
+    )
+
+    assert cleanup._disk_free_bytes("/tmp") is None
+
+
 def create_metrics_archive_row(db_path: Path, archive_name: str) -> SimpleNamespace:
     """Create one active metrics row and return a cleanup configuration stub.
 
