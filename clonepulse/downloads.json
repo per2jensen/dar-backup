@@ -1,22 +1,22 @@
 {
   "package": "dar-backup",
   "source": "https://pypistats.org/api/packages/dar-backup/overall?mirrors=false",
-  "updated": "2026-12-23",
+  "updated": "2026-12-30",
   "update_notice": {
     "status": "ok",
-    "timestamp": "2026-12-23T04:23:01Z"
+    "timestamp": "2026-12-30T04:23:41Z"
   },
   "recent": {
-    "last_day": 18,
-    "last_month": 401,
-    "last_week": 135
+    "last_day": 1,
+    "last_month": 428,
+    "last_week": 86
   },
-  "total_downloads": 6594,
+  "total_downloads": 6680,
   "rollups": {
-    "last_7_days": 230,
-    "last_30_days": 472,
-    "avg_7_days": 32.86,
-    "avg_30_days": 15.73
+    "last_7_days": 86,
+    "last_30_days": 442,
+    "avg_7_days": 12.29,
+    "avg_30_days": 14.73
   },
   "daily": [
     {
@@ -1718,6 +1718,34 @@
     {
       "timestamp": "2026-12-22T00:00:00Z",
       "count": 18
+    },
+    {
+      "timestamp": "2026-12-23T00:00:00Z",
+      "count": 65
+    },
+    {
+      "timestamp": "2026-12-24T00:00:00Z",
+      "count": 1
+    },
+    {
+      "timestamp": "2026-12-25T00:00:00Z",
+      "count": 7
+    },
+    {
+      "timestamp": "2026-12-26T00:00:00Z",
+      "count": 4
+    },
+    {
+      "timestamp": "2026-12-27T00:00:00Z",
+      "count": 5
+    },
+    {
+      "timestamp": "2026-12-28T00:00:00Z",
+      "count": 3
+    },
+    {
+      "timestamp": "2026-12-29T00:00:00Z",
+      "count": 1
     }
   ],
   "annotations": [
@@ -1868,6 +1896,10 @@
     {
       "date": "2026-12-21",
       "label": "Spike: 102 (>5*MAD)"
+    },
+    {
+      "date": "2026-12-23",
+      "label": "Spike: 65 (>5*MAD)"
     }
   ]
 }
