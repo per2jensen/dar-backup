@@ -24,6 +24,10 @@ COMMAND_TIMEOUT_SECS = 86400
 # Optional shared instance-lock directory. Omit to use /run/lock as root or
 # private state storage below the registered home as a normal user.
 # LOCK_DIR = /run/lock/dar-backup
+# Optional strict child environment filtering. Disabled by default. Set true
+# to pass only the allowlist to dar, dar_manager, par2, and PREREQ/POSTREQ
+# scripts.
+# RESTRICT_CHILD_ENVIRONMENT = true
 # Optional SQLite metrics database. Keep it outside BACKUP_DIR so a missing
 # backup mount cannot hide or replace its history.
 # METRICS_DB_PATH = /tmp/unit-test/@@test-case-name@@/dar-backup-metrics.db

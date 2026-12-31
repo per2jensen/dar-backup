@@ -34,6 +34,7 @@ import dar_backup.__about__ as about
 
 from datetime import UTC, datetime, date
 from dar_backup.config_settings import ConfigSettings
+from dar_backup.environment import AppEnvironment, build_child_environment
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from dataclasses import dataclass
@@ -553,7 +554,7 @@ def send_discord_message(
     log = get_logger()
 
     config_webhook = getattr(config_settings, "dar_backup_discord_webhook_url", None) if config_settings else None
-    env_webhook = os.environ.get("DAR_BACKUP_DISCORD_WEBHOOK_URL")
+    env_webhook = AppEnvironment.from_environ().discord_webhook_url
 
     webhook_url = env_webhook or config_webhook
     source = "environment" if env_webhook else ("config file" if config_webhook else None)
@@ -611,11 +612,14 @@ def extract_version(output):
     return match.group(1) if match else "unknown"
 
 
-def get_binary_info(command):
+def get_binary_info(command, restrict_child_environment: Optional[bool] = None):
     """
     Return information about a binary command.
     Args:
         command (str): The command to check.
+        restrict_child_environment (Optional[bool]): Pass only the safe child
+            environment allowlist when True. ``None`` defers to the standalone
+            ``DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT`` override.
     Returns:
         dict: A dictionary containing the command, path, version, and full output.
         Dict structure:
@@ -642,7 +646,10 @@ def get_binary_info(command):
             [path, '--version'],
             capture_output=True,
             text=True,
-            timeout=10
+            timeout=10,
+            env=build_child_environment(
+                restrict=restrict_child_environment
+            ),
         )
 
         # Combine output regardless of return code
@@ -718,6 +725,11 @@ def requirements(
                     text=True,
                     shell=True,
                     start_new_session=True,
+                    env=build_child_environment(
+                        restrict=getattr(
+                            config_setting, "restrict_child_environment", False
+                        )
+                    ),
                 )
                 stdout_lines: List[str] = []
                 stderr_lines: List[str] = []
@@ -928,7 +940,7 @@ def extract_backup_definition_fallback() -> str:
     Returns:
         str: The value of the --backup-definition argument if found, else an empty string.
     """
-    comp_line = os.environ.get("COMP_LINE", "")
+    comp_line = AppEnvironment.from_environ().comp_line
     try:
         tokens = shlex.split(comp_line)
     except ValueError:
@@ -951,7 +963,7 @@ def list_archive_completer(prefix, parsed_args, **kwargs):
         import configparser
         from dar_backup.util import extract_backup_definition_fallback
 
-        comp_line = os.environ.get("COMP_LINE", "")
+        comp_line = AppEnvironment.from_environ().comp_line
         if "cleanup" in comp_line and "--cleanup-specific-archives" not in comp_line:
             return []
 
@@ -1079,7 +1091,8 @@ def archive_content_completer(prefix, parsed_args, **kwargs):
                     stderr=subprocess.DEVNULL,
                     text=True,
                     check=True,
-                    timeout=10
+                    timeout=10,
+                    env=build_child_environment(),
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 continue
@@ -1144,7 +1157,8 @@ def add_specific_archive_completer(prefix, parsed_args, **kwargs):
                     stderr=subprocess.DEVNULL,
                     text=True,
                     check=True,
-                    timeout=10
+                    timeout=10,
+                    env=build_child_environment(),
                 )
                 for line in result.stdout.splitlines():
                     parts = line.strip().split("\t")
@@ -1555,7 +1569,7 @@ def get_config_file(args) -> str:
     """
     DEFAULT_CONFIG_FILE = "~/.config/dar-backup/dar-backup.conf"
 
-    env_cf = os.getenv("DAR_BACKUP_CONFIG_FILE")
+    env_cf = AppEnvironment.from_environ().config_file
     env_cf = env_cf.strip() if env_cf else None
 
     cli_cf = getattr(args, "config_file", None)

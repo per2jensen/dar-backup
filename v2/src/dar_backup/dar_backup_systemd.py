@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 from pathlib import Path
-import os
 import subprocess
 import argparse
 import sys
 from typing import Optional
+
+from dar_backup.environment import AppEnvironment, build_child_environment
 
 SERVICE_TEMPLATE = """[Unit]
 Description=dar-backup {mode}
@@ -81,7 +82,7 @@ def check_locale() -> None:
     fine.  This check catches cases where the generator or the backup service
     runs with a non-UTF-8 encoding, which could mangle non-ASCII file paths.
     """
-    lang = os.environ.get("LANG", "")
+    lang = AppEnvironment.from_environ().lang
     # Normalise away the hyphen so both "UTF-8" and "utf8" spellings match.
     if "UTF8" not in lang.upper().replace("-", ""):
         print(
@@ -170,7 +171,12 @@ def _run_systemctl(args: list[str]) -> None:
     Raises:
         SystemExit: If the command returns a non-zero exit code.
     """
-    result = subprocess.run(args, capture_output=True, text=True)  # noqa: S603 — fixed systemctl argv built internally, not user-supplied shell input
+    result = subprocess.run(  # noqa: S603 — fixed systemctl argv built internally, not user-supplied shell input
+        args,
+        capture_output=True,
+        text=True,
+        env=build_child_environment(),
+    )
     if result.returncode != 0:
         cmd = " ".join(args)
         print(f"ERROR: '{cmd}' failed (returncode={result.returncode})", file=sys.stderr)

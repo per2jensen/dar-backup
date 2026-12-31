@@ -26,6 +26,7 @@ from types import FrameType
 from typing import Any, Sequence, TextIO
 
 from dar_backup import __about__ as about
+from dar_backup.environment import build_child_environment
 
 
 SCHEMA_VERSION = 2
@@ -1647,6 +1648,7 @@ def _run_supervised(
         process = subprocess.Popen(  # noqa: S603 -- user-supplied supervised command, never shell=True
             command,
             start_new_session=True,
+            env=build_child_environment(),
         )
     except FileNotFoundError as exc:
         raise ResourceMonitorError(

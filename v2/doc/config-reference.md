@@ -192,6 +192,25 @@ to one effective user. A deployment that runs the same configuration under
 multiple accounts must provide one shared lock directory with suitable
 ownership and traversal permissions.
 
+### Child environment filtering
+
+Strict child environment filtering is disabled by default. When enabled,
+dar-backup passes a restricted set of environment variables to `dar`,
+`dar_manager`, `par2`, `PREREQ` and `POSTREQ` scripts, and the other external
+commands it starts. This removes dynamic loader, Python startup, shell startup,
+and gettext/locale-injection variables unless they are explicitly allowed. The
+parent environment is never modified.
+
+Set `RESTRICT_CHILD_ENVIRONMENT = true` in `[MISC]` to enable strict filtering.
+The default is `false`, so external commands inherit the complete parent
+environment unless strict filtering is explicitly enabled.
+
+Standalone commands that do not read `dar-backup.conf` honour the
+`DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT=true` environment override instead.
+
+The full allowlist and trust model are documented in
+[environment-and-security.md](environment-and-security.md).
+
 PAR2 notes:
 
 - If `PAR2_DIR` is unset, par2 files are created next to the archive slices (legacy behavior) and no manifest is written

@@ -91,6 +91,7 @@ This will help you identify files that require manual restoration.
 | `min_size_verification_mb must be` | `MIN_SIZE_VERIFICATION_MB` is negative, or greater than `MAX_SIZE_VERIFICATION_MB` | Set it to `0` or a positive integer that does not exceed `MAX_SIZE_VERIFICATION_MB` |
 | `invalid dar_backup_command_timeout_secs` | The environment variable is set to an invalid value | Unset it or set it to `-1` (no timeout) or a positive integer |
 | `invalid regex` | `RESTORETEST_EXCLUDE_REGEX` contains a malformed regex | Fix or remove the regex pattern |
+| `invalid boolean value for 'restrict_child_environment'` | `RESTRICT_CHILD_ENVIRONMENT` in `[MISC]` is not a recognised boolean | Set it to `true` or `false`, or remove it to use the disabled default |
 | `configuration file not found` | The config file path does not exist | Check `--config-file` or the default path `~/.config/dar-backup/dar-backup.conf` |
 
 ### Warning-only conditions (config still loads)
@@ -99,6 +100,14 @@ These do not cause an error but produce a warning in the log:
 
 - `DIFF_AGE > 365` — unusually long; cleanup will keep DIFF archives for over a year
 - `INCR_AGE > 31` — unusually long; cleanup will keep INCR archives for over a month
+
+If a future or specialised version of `dar`, `dar_manager`, or `par2` fails
+while strict filtering is enabled because it needs an environment variable
+outside the allowlist, see
+[environment-and-security.md](environment-and-security.md) and either export
+the variable inside `PREREQ`/`POSTREQ`, set
+`RESTRICT_CHILD_ENVIRONMENT = false` in `[MISC]`, or unset
+`DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT` for standalone commands.
 
 ---
 

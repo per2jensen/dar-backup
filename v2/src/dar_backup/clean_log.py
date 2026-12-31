@@ -30,6 +30,7 @@ from typing import Optional, Tuple
 
 from dar_backup import __about__ as about
 from dar_backup.config_settings import ConfigSettings
+from dar_backup.environment import log_child_environment_policy
 from dar_backup.util import send_discord_message, get_logger, get_config_file
 
 LICENSE = '''Licensed under GNU GENERAL PUBLIC LICENSE v3, see the supplied file "LICENSE" for details.
@@ -236,6 +237,11 @@ def main() -> None:
         ts = datetime.now().astimezone().strftime("%Y-%m-%d_%H:%M")
         send_discord_message(f"{ts} - clean-log: FAILURE - {msg}")
         sys.exit(127)
+
+    log_child_environment_policy(
+        get_logger(),
+        getattr(config_settings, "restrict_child_environment", False),
+    )
 
     try:
         files_to_clean = args.file if args.file else [config_settings.logfile_location]

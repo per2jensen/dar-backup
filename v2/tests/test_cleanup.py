@@ -527,6 +527,10 @@ def test_cleanup_confirmation_timeout(monkeypatch, caplog):
     monkeypatch.setattr("dar_backup.cleanup.get_logger", lambda **kw: logger)
 
     monkeypatch.setattr("dar_backup.cleanup.CommandRunner", lambda *a, **kw: MagicMock(run=lambda x: MagicMock(returncode=0)))
+    monkeypatch.setattr(
+        "dar_backup.cleanup.acquire_instance_lock",
+        lambda *a, **kw: MagicMock(path="/tmp/fake-cleanup-lock", release=lambda: None),
+    )
 
     # Patch the logger in util module
     import dar_backup.util
@@ -549,6 +553,10 @@ def test_cleanup_confirmation_keyboard_interrupt(monkeypatch, caplog):
     monkeypatch.setattr("dar_backup.cleanup.init_logging", lambda *a, **kw: (logging.getLogger("main_logger"), "/dev/null"))
     monkeypatch.setattr("dar_backup.cleanup.get_logger", lambda **kw: logging.getLogger("command_output_logger"))
     monkeypatch.setattr("dar_backup.cleanup.CommandRunner", lambda *a, **kw: MagicMock(run=lambda x: MagicMock(returncode=0)))
+    monkeypatch.setattr(
+        "dar_backup.cleanup.acquire_instance_lock",
+        lambda *a, **kw: MagicMock(path="/tmp/fake-cleanup-lock", release=lambda: None),
+    )
 
     # Patch the global logger used by `util.requirements`
     import dar_backup.util
@@ -585,6 +593,10 @@ def test_cleanup_confirmation_none_response(monkeypatch, caplog):
     monkeypatch.setattr("dar_backup.cleanup.init_logging", lambda *a, **kw: (logging.getLogger("main_logger"), "/dev/null"))
     monkeypatch.setattr("dar_backup.cleanup.get_logger", lambda **kw: logging.getLogger("command_output_logger"))
     monkeypatch.setattr("dar_backup.cleanup.CommandRunner", lambda *a, **kw: MagicMock(run=lambda x: MagicMock(returncode=0)))
+    monkeypatch.setattr(
+        "dar_backup.cleanup.acquire_instance_lock",
+        lambda *a, **kw: MagicMock(path="/tmp/fake-cleanup-lock", release=lambda: None),
+    )
 
     import dar_backup.util
     dar_backup.util.logger = logging.getLogger("main_logger")
@@ -2184,14 +2196,11 @@ def test_cleanup_main_alternate_archive_dir_in_process(setup_environment, env):
 
 def test_cleanup_main_invalid_config_covers_error_path_in_process(env):
     """
-    Call main() in-process with a non-existent config-file path.  Because pytest
-    sets PYTEST_CURRENT_TEST, the 'test_mode or PYTEST_CURRENT_TEST' guard at
-    line 300 is True, so the program continues past the missing-file check and
-    then fails when ConfigSettings() cannot parse the file, triggering the
-    ConfigSettings exception handler.
+    Call main() in-process with a non-existent config-file path. Normal
+    production mode must reject the missing file before ConfigSettings runs,
+    regardless of the ambient PYTEST_CURRENT_TEST variable.
 
-    Covers: lines 300-301 (missing-file guard with PYTEST_CURRENT_TEST),
-            lines 309-314 (ConfigSettings exception handler → sys.exit(127)).
+    Covers the missing-file guard and its SystemExit(127) path.
     """
     saved_logger = _cleanup_mod.logger
     saved_runner = _cleanup_mod.runner
@@ -2213,3 +2222,27 @@ def test_cleanup_main_invalid_config_covers_error_path_in_process(env):
         sys.argv = saved_argv
 
     env.logger.info("main() invalid-config error path (lines 300-301, 309-314) reached ✓")
+
+
+def test_cleanup_ignores_ambient_pytest_variable_for_missing_config() -> None:
+    """Ambient PYTEST_CURRENT_TEST must not enable test-only cleanup behaviour."""
+    run_env = os.environ.copy()
+    run_env["PYTEST_CURRENT_TEST"] = "1"
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dar_backup.cleanup",
+            "--config-file",
+            "/nonexistent/path/to/dar-backup.conf",
+            "--log-stdout",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=run_env,
+    )
+
+    assert completed.returncode == 127
+    assert "must exist and be readable" in completed.stderr

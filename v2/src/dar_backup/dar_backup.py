@@ -79,6 +79,7 @@ from dar_backup.util import (
 )
 
 from dar_backup.command_runner import CommandRunner
+from dar_backup.environment import build_child_environment, log_child_environment_policy
 from dar_backup.instance_lock import InstanceLock
 from dar_backup.instance_lock import InstanceLockError
 from dar_backup.instance_lock import InstanceLockHeldError
@@ -2343,10 +2344,17 @@ def initialize_runtime_logging(args: argparse.Namespace, config_settings: Config
 
     logger, trace_log_file = init_logging(config_settings, args.log_level, args.log_stdout)
     command_logger = get_logger(command_output_logger=True)
+    log_child_environment_policy(
+        logger,
+        getattr(config_settings, "restrict_child_environment", False),
+    )
     runner = CommandRunner(
         logger=logger,
         command_logger=command_logger,
         default_capture_limit_bytes=config_settings.command_capture_max_bytes,
+        restrict_child_environment=getattr(
+            config_settings, "restrict_child_environment", False
+        ),
     )
 
     return trace_log_file
@@ -2497,13 +2505,33 @@ def preflight_check(
         cmd_path = shutil.which(cmd)
         if cmd_path:
             try:
-                subprocess.run([cmd_path, "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)  # noqa: S603 — cmd_path resolved via shutil.which() above
+                subprocess.run(  # noqa: S603 — cmd_path resolved via shutil.which() above
+                    [cmd_path, "--version"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    env=build_child_environment(
+                        restrict=getattr(
+                            config_settings, "restrict_child_environment", False
+                        )
+                    ),
+                )
             except Exception as exc:  # noqa: BLE001 — any failure to run '--version' is treated the same way; context captured in errors list
                 errors.append(f"Failed to run '{cmd} --version': {exc}")
     par2_path = shutil.which("par2")
     if config_settings.par2_enabled and par2_path:
         try:
-            subprocess.run([par2_path, "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)  # noqa: S603 — par2_path resolved via shutil.which() above
+            subprocess.run(  # noqa: S603 — par2_path resolved via shutil.which() above
+                [par2_path, "--version"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                env=build_child_environment(
+                    restrict=getattr(
+                        config_settings, "restrict_child_environment", False
+                    )
+                ),
+            )
         except Exception as exc:  # noqa: BLE001 — any failure to run '--version' is treated the same way; context captured in errors list
             errors.append(f"Failed to run 'par2 --version': {exc}")
 
@@ -2540,8 +2568,7 @@ def preflight_check(
             print(f" - {warning}")
             logger.warning("Preflight warning: %s", warning)
 
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        print("Preflight checks passed.")
+    print("Preflight checks passed.")
     logger.debug("Preflight checks passed.")
 
     return True
@@ -4315,7 +4342,12 @@ def main() -> None:
         logger.debug(f"Command line:\n{get_invocation_command_line()}")
         logger.debug(f"`Args`:\n{args}")
         logger.debug(f"`Config_settings`:\n{config_settings}")
-        dar_properties = get_binary_info(command='dar')
+        dar_properties = get_binary_info(
+            command='dar',
+            restrict_child_environment=getattr(
+                config_settings, "restrict_child_environment", False
+            ),
+        )
         args.dar_version = dar_properties.get('version', 'unknown')
         start_msgs.append(('dar path:', dar_properties['path']))
         start_msgs.append(('dar version:', dar_properties['version']))

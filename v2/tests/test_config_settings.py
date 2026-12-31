@@ -587,6 +587,52 @@ def test_config_settings_env_timeout_overrides_config(tmp_path, monkeypatch):
     assert settings.command_timeout_secs == 120
 
 
+def test_config_settings_restrict_child_environment_defaults_false(tmp_path, monkeypatch):
+    """Strict child-environment filtering is opt-in and disabled by default."""
+    monkeypatch.delenv("DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT", raising=False)
+    config_path = write_config(tmp_path / "cfg.conf", tmp_path)
+
+    settings = ConfigSettings(str(config_path))
+
+    assert settings.restrict_child_environment is False
+
+
+def test_config_settings_restrict_child_environment_env_default_true(tmp_path, monkeypatch):
+    """The standalone environment override can enable strict mode by default."""
+    monkeypatch.setenv("DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT", "true")
+    config_path = write_config(tmp_path / "cfg.conf", tmp_path)
+
+    settings = ConfigSettings(str(config_path))
+
+    assert settings.restrict_child_environment is True
+
+
+@pytest.mark.parametrize("value,expected", [("false", False), ("true", True)])
+def test_config_settings_restrict_child_environment_parses_bool(tmp_path, value, expected):
+    """RESTRICT_CHILD_ENVIRONMENT accepts true and false config values."""
+    config_path = write_config(
+        tmp_path / "cfg.conf",
+        tmp_path,
+        misc_overrides={"RESTRICT_CHILD_ENVIRONMENT": value},
+    )
+
+    settings = ConfigSettings(str(config_path))
+
+    assert settings.restrict_child_environment is expected
+
+
+def test_config_settings_restrict_child_environment_rejects_invalid(tmp_path):
+    """RESTRICT_CHILD_ENVIRONMENT rejects values outside the boolean contract."""
+    config_path = write_config(
+        tmp_path / "cfg.conf",
+        tmp_path,
+        misc_overrides={"RESTRICT_CHILD_ENVIRONMENT": "sometimes"},
+    )
+
+    with pytest.raises(ConfigSettingsError):
+        ConfigSettings(str(config_path))
+
+
 @pytest.mark.parametrize(
     "env_value,expected",
     [

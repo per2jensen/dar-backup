@@ -238,6 +238,7 @@ codes above.
 | DAR_BACKUP_DISCORD_WEBHOOK_URL | https://discord.com/api/webhooks/\<userID\>/\<webhook UUID\> | The full url |
 | DAR_BACKUP_COMMAND_TIMEOUT_SECS | -1 or > 0 | Overrides config `COMMAND_TIMEOUT_SECS`. Use `-1` to disable timeouts. |
 | DAR_BACKUP_LOCK_DIR | Absolute directory path | Overrides config `LOCK_DIR`; all mutually exclusive backup processes must use the same directory. |
+| DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT | true or false | Enables strict child environment filtering when true. Default is false. |
 
 ---
 
@@ -398,6 +399,7 @@ Prints the installed version and license information, then exits.
 | --- | --- | --- |
 | DAR_BACKUP_CONFIG_FILE | path to the config file | Default is $HOME/.config/dar-backup/dar-backup.conf |
 | DAR_BACKUP_COMMAND_TIMEOUT_SECS | -1 or > 0 | Overrides config `COMMAND_TIMEOUT_SECS`. Use `-1` to disable timeouts. |
+| DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT | true or false | Enables strict child environment filtering when true. Default is false. |
 
 ---
 
@@ -480,6 +482,7 @@ Enables test-only behaviour used by the pytest suite, including non-interactive 
 | --- | --- | --- |
 | DAR_BACKUP_CONFIG_FILE | path to the config file | Default is $HOME/.config/dar-backup/dar-backup.conf |
 | DAR_BACKUP_COMMAND_TIMEOUT_SECS | -1 or > 0 | Overrides config `COMMAND_TIMEOUT_SECS`. Use `-1` to disable timeouts. |
+| DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT | true or false | Enables strict child environment filtering when true. Default is false. |
 
 ---
 

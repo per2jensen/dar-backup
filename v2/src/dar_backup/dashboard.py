@@ -33,6 +33,7 @@ import urllib.parse
 import webbrowser
 
 from dar_backup import __about__ as about
+from dar_backup.environment import AppEnvironment, build_child_environment
 
 
 DEFAULT_PORT    = 8001
@@ -144,7 +145,7 @@ def resolve_config_file(cli_config: str | None) -> str:
       2. DAR_BACKUP_CONFIG_FILE environment variable
       3. Default: ~/.config/dar-backup/dar-backup.conf
     """
-    env_cf = os.getenv("DAR_BACKUP_CONFIG_FILE")
+    env_cf = AppEnvironment.from_environ().config_file
     env_cf = env_cf.strip() if env_cf else None
     cli_cf = cli_config.strip() if cli_config else None
     raw    = cli_cf or env_cf or DEFAULT_CONFIG
@@ -344,6 +345,7 @@ def main() -> None:
              "--static", f"dashboard:{html_dir}"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=build_child_environment(),
         )
     except FileNotFoundError:
         print("Error: datasette binary not found.", file=sys.stderr)

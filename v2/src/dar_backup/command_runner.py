@@ -18,6 +18,7 @@ except ImportError:
 import tempfile
 import time
 from typing import Callable, Dict, IO, List, Optional, Union, cast
+from dar_backup.environment import build_command_environment
 from dar_backup.util import get_logger
 
 
@@ -199,6 +200,9 @@ class CommandRunner:
             does not pass its own timeout; None disables the timeout entirely.
         default_capture_limit_bytes: Default cap (in bytes) on how much
             stdout/stderr is retained in memory per stream; None means no cap.
+        restrict_child_environment: Pass only the safe child-environment
+            allowlist to subprocesses when True. ``None`` defers to the
+            ``DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT`` override.
     """
 
     def __init__(
@@ -206,7 +210,8 @@ class CommandRunner:
         logger: Optional[logging.Logger] = None,
         command_logger: Optional[logging.Logger] = None,
         default_timeout: int = 30,
-        default_capture_limit_bytes: Optional[int] = None
+        default_capture_limit_bytes: Optional[int] = None,
+        restrict_child_environment: Optional[bool] = None,
     ):
         self.logger = logger or get_logger()
         self.command_logger = command_logger or get_logger(command_output_logger=True)
@@ -219,6 +224,7 @@ class CommandRunner:
                 default_timeout = 30
         self.default_timeout: Optional[int] = default_timeout
         self.default_capture_limit_bytes = default_capture_limit_bytes
+        self.restrict_child_environment: Optional[bool] = restrict_child_environment
 
         if not self.logger or not self.command_logger:
             self.logger_fallback()
@@ -436,7 +442,10 @@ class CommandRunner:
             try:
                 start_time = time.monotonic()
                 use_pipes = capture_output or log_output
-                cmd_env = os.environ.copy()
+                cmd_env = build_command_environment(
+                    cmd,
+                    restrict=self.restrict_child_environment
+                )
                 cmd_env["LC_ALL"] = "C"
                 process = subprocess.Popen(  # noqa: S603 — cmd already validated by sanitize_cmd() above
                     cmd,
@@ -752,7 +761,10 @@ class CommandRunner:
         stderr_bytes_seen = 0
         lock = threading.Lock()
 
-        cmd_env = os.environ.copy()
+        cmd_env = build_command_environment(
+            cmd,
+            restrict=self.restrict_child_environment
+        )
         cmd_env["LC_ALL"] = "C"
 
         try:

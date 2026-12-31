@@ -3,6 +3,12 @@
 
 High-level release summary. For detailed per-release notes see [v2/Changelog.md](v2/Changelog.md).
 
+## v2-1.1.14 - not released
+
+- Centralised envvar handling, external tools such as `dar`, `dar_manager`, and `par2` receive the **strict allowlist**
+  - envvar filtering is `off` by default
+  - envvar filtering will at the earliest be `on` by default in version v2-2.0.0
+
 ## v2-1.1.13 - 2026-12-22
 
 - [BUGFIX] test-restores when selecting files from slices

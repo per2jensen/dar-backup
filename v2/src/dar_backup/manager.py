@@ -55,6 +55,7 @@ from dar_backup.util import get_backup_definition_root
 
 from dar_backup.command_runner import CommandRunner
 from dar_backup.command_runner import CommandResult
+from dar_backup.environment import log_child_environment_policy
 from dar_backup.mounts import validate_expected_mount
 from dar_backup.restore_target_safety import ExistingDataPolicy
 from dar_backup.restore_target_safety import RestoreTargetError
@@ -2578,11 +2579,18 @@ def main() -> None:
 
     logger, trace_log_file = init_logging(config_settings, args.log_level, args.log_stdout)
     command_logger = get_logger(command_output_logger=True)
+    log_child_environment_policy(
+        logger,
+        getattr(config_settings, "restrict_child_environment", False),
+    )
     runner = CommandRunner(
         logger=logger,
         command_logger=command_logger,
         default_timeout=config_settings.command_timeout_secs,
         default_capture_limit_bytes=config_settings.command_capture_max_bytes,
+        restrict_child_environment=getattr(
+            config_settings, "restrict_child_environment", False
+        ),
     )
 
     start_msgs: List[Tuple[str, str]] = []
@@ -2621,7 +2629,12 @@ def main() -> None:
         start_msgs.append(("--alternate-archive-dir:", args.alternate_archive_dir))
         start_msgs.append(("--remove-specific-archive:", args.remove_specific_archive))
         start_msgs.append(("--relocate-archive-path:", args.relocate_archive_path))
-    dar_manager_properties = get_binary_info(command='dar_manager')
+    dar_manager_properties = get_binary_info(
+        command='dar_manager',
+        restrict_child_environment=getattr(
+            config_settings, "restrict_child_environment", False
+        ),
+    )
     start_msgs.append(("dar_manager:", dar_manager_properties['path']))
     start_msgs.append(("dar_manager v.:", dar_manager_properties['version']))
 

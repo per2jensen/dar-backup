@@ -38,6 +38,11 @@ LOGFILE_LOCATION = {{ vars_map.DAR_BACKUP_DIR -}}/dar-backup.log
 # private state storage below the registered home as a normal user.
 # LOCK_DIR = /run/lock/dar-backup
 #
+# Optional strict child environment filtering. Disabled by default. Set true
+# to pass only the allowlist to dar, dar_manager, par2, and PREREQ/POSTREQ
+# scripts.
+# RESTRICT_CHILD_ENVIRONMENT = true
+#
 # Ownership restoration during restores.
 # no  (default) — dar-backup injects --comparison-field=ignore-owner so that
 #     non-root users can restore without permission errors.  uid/gid are NOT

@@ -909,6 +909,7 @@ def test_restore_test_failure_writes_failure_to_metrics_db(
     process_env["DAR_TEST_REAL_DAR"] = str(Path(real_dar).resolve())
     process_env["DAR_TEST_BARRIER_READY"] = str(ready_path)
     process_env["DAR_TEST_BARRIER_RELEASE"] = str(release_path)
+    process_env["DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT"] = "false"
 
     proc = subprocess.Popen(  # noqa: S603 - resolved trusted test executable.
         [

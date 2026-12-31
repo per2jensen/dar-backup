@@ -3,13 +3,13 @@
 import configparser
 import logging
 import math
-import os
 import re
 from dataclasses import dataclass, field, fields
 from os.path import expandvars, expanduser
 from pathlib import Path
 from typing import Optional, Pattern, cast
 
+from dar_backup.environment import AppEnvironment, restriction_enabled
 from dar_backup.exceptions import ConfigSettingsError
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,7 @@ class ConfigSettings:
     restoretest_max_files: int = field(init=False, default=100)
     restoretest_cover_slices: bool = field(init=False, default=False)
     restore_ownership: bool = field(init=False, default=False)
+    restrict_child_environment: bool = field(init=False, default=False)
 
 
     OPTIONAL_CONFIG_FIELDS = [
@@ -172,6 +173,8 @@ class ConfigSettings:
         if not self.config_file:
             raise ConfigSettingsError("`config_file` must be specified.")
 
+        app_env = AppEnvironment.from_environ()
+
         try:
             self.config = configparser.ConfigParser(inline_comment_prefixes=['#'])
             loaded_files = self.config.read(self.config_file)
@@ -188,7 +191,7 @@ class ConfigSettings:
                     f"COMMAND_TIMEOUT_SECS must be -1 (disable timeout) or > 0, "
                     f"got: {self.command_timeout_secs}"
                 )
-            env_timeout = os.getenv("DAR_BACKUP_COMMAND_TIMEOUT_SECS")
+            env_timeout = app_env.command_timeout_secs
             if env_timeout is not None:
                 self.command_timeout_secs = self._parse_env_timeout(env_timeout)
             self.backup_dir = self.config['DIRECTORIES']['BACKUP_DIR']
@@ -300,6 +303,14 @@ class ConfigSettings:
             self.restore_ownership = self._get_optional_bool(
                 "MISC", "RESTORE_OWNERSHIP", default=False
             )
+            env_default = False
+            if app_env.restrict_child_environment is not None:
+                env_default = restriction_enabled(
+                    app_env.restrict_child_environment
+                )
+            self.restrict_child_environment = self._get_optional_bool(
+                "MISC", "RESTRICT_CHILD_ENVIRONMENT", default=env_default
+            )
 
             # Load optional fields
             for opt in self.OPTIONAL_CONFIG_FIELDS:
@@ -319,7 +330,7 @@ class ConfigSettings:
                     if isinstance(value, str) and not f.name.endswith(("_mount_source", "_mount_fstype")):
                         setattr(self, f.name, expanduser(expandvars(value)))
 
-            env_lock_dir = os.getenv("DAR_BACKUP_LOCK_DIR")
+            env_lock_dir = app_env.lock_dir
             if env_lock_dir is not None:
                 self.lock_dir = expanduser(expandvars(env_lock_dir.strip()))
 

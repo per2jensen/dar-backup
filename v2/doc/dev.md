@@ -107,6 +107,39 @@ source venv/bin/activate # activate the virtual env
 pytest                   # run the test suite
 ```
 
+## Environment filtering test modes
+
+Strict child environment filtering is opt-in. With no environment override, the
+suite runs in the default `inherit` mode: external tools receive the complete
+parent environment. Setting `DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT=true` runs
+the suite in `strict` mode: external tools receive only the allowlisted
+variables.
+
+Run one test in the default inherit mode:
+
+```bash
+pytest -c pytest-minimal.ini \
+  tests/test_real_verify_and_backup.py::test_restore_test_failure_writes_failure_to_metrics_db
+```
+
+Run the same test in strict mode:
+
+```bash
+DAR_BACKUP_RESTRICT_CHILD_ENVIRONMENT=true pytest -c pytest-minimal.ini \
+  tests/test_real_verify_and_backup.py::test_restore_test_failure_writes_failure_to_metrics_db
+```
+
+`testall.sh` can run one or both full-suite passes:
+
+```bash
+./testall.sh --env-filter inherit
+./testall.sh --env-filter strict
+./testall.sh --env-filter both
+```
+
+The default is `both`. The script prints per-pass and overall summaries in
+`<test type> <result> [<error count>]` form.
+
 ## Howto build & deploy to dev venv
 
 Make sure `__about__.py` has the correct version number

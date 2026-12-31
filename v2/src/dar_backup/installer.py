@@ -8,6 +8,7 @@ from . import __about__ as about
 from pathlib import Path
 from typing import Optional
 from dar_backup.config_settings import ConfigSettings
+from dar_backup.environment import AppEnvironment, log_child_environment_policy
 from dar_backup.util import init_logging, get_logger
 from dar_backup.command_runner import CommandRunner
 from dar_backup.manager import create_db
@@ -18,7 +19,7 @@ from dar_backup.util import is_safe_path
 
 def install_autocompletion():
     """Detect user shell, choose RC file, and idempotently append autocompletion."""
-    shell = Path(os.environ.get("SHELL", "")).name
+    shell = Path(AppEnvironment.from_environ().shell).name
     home = Path.home()
 
     # pick RC file based on shell
@@ -65,7 +66,7 @@ def install_autocompletion():
 
 def uninstall_autocompletion() -> Optional[str]:
     """Remove previously installed autocompletion block from shell RC file."""
-    shell = Path(os.environ.get("SHELL", "")).name
+    shell = Path(AppEnvironment.from_environ().shell).name
     home = Path.home()
 
     # pick RC file based on shell
@@ -134,10 +135,17 @@ def run_installer(config_file: str, create_db_flag: bool):
 
     logger, _ = init_logging(config_settings, log_level="info", log_to_stdout=True)
     command_logger = get_logger(command_output_logger=True)
+    log_child_environment_policy(
+        logger,
+        getattr(config_settings, "restrict_child_environment", False),
+    )
     runner = CommandRunner(
         logger=logger,
         command_logger=command_logger,
         default_capture_limit_bytes=config_settings.command_capture_max_bytes,
+        restrict_child_environment=getattr(
+            config_settings, "restrict_child_environment", False
+        ),
     )
 
 

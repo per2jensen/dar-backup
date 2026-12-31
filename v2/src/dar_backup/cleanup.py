@@ -54,6 +54,7 @@ from dar_backup.util import send_discord_message
 
 from dar_backup.command_runner import CommandRunner
 from dar_backup.command_runner import CommandResult
+from dar_backup.environment import AppEnvironment, log_child_environment_policy
 from dar_backup.instance_lock import InstanceLock
 from dar_backup.instance_lock import InstanceLockError
 from dar_backup.instance_lock import InstanceLockHeldError
@@ -751,7 +752,7 @@ def delete_catalog(catalog_name: str, args: argparse.Namespace) -> bool:
 def confirm_full_archive_deletion(archive_name: str, test_mode=False) -> bool:
     try:
         if test_mode:
-            answer = os.getenv("CLEANUP_TEST_DELETE_FULL", "").lower()
+            answer = AppEnvironment.from_environ().cleanup_test_delete_full.lower()
             print(f"Simulated confirmation for FULL archive '{archive_name}': {answer}")
             return answer == "yes"
         else:
@@ -809,7 +810,7 @@ def main() -> None:
     parser.add_argument('--test-mode', action='store_true', help='Read envvars in order to run some pytest cases')
     parser.add_argument('--dry-run', action='store_true', help='Show what would be deleted without removing files')
 
-    comp_line = os.environ.get("COMP_LINE", "")
+    comp_line = AppEnvironment.from_environ().comp_line
     only_archives = "--cleanup-specific-archives" in comp_line
     argcomplete.autocomplete(parser, always_complete_options=not only_archives)
 
@@ -821,7 +822,7 @@ def main() -> None:
 
     config_settings_path = get_config_file(args)
     if not (os.path.isfile(config_settings_path) and os.access(config_settings_path, os.R_OK)):
-        if args.test_mode or os.getenv("PYTEST_CURRENT_TEST"):
+        if args.test_mode:
             args.config_file = config_settings_path
         else:
             print(f"Config file {config_settings_path} must exist and be readable.", file=stderr)
@@ -839,11 +840,18 @@ def main() -> None:
 
     logger, _ = init_logging(config_settings, args.log_level, args.log_stdout)
     command_logger = get_logger(command_output_logger=True)
+    log_child_environment_policy(
+        logger,
+        getattr(config_settings, "restrict_child_environment", False),
+    )
     runner = CommandRunner(
         logger=logger,
         command_logger=command_logger,
         default_timeout=config_settings.command_timeout_secs,
         default_capture_limit_bytes=config_settings.command_capture_max_bytes,
+        restrict_child_environment=getattr(
+            config_settings, "restrict_child_environment", False
+        ),
     )
 
     start_msgs: List[Tuple[str, str]] = []
@@ -896,9 +904,9 @@ def main() -> None:
 
     instance_lock: Optional[InstanceLock] = None
     configured_lock_dir = getattr(config_settings, "lock_dir", None)
-    if os.getenv("PYTEST_CURRENT_TEST") and not isinstance(configured_lock_dir, str):
+    if args.test_mode and not isinstance(configured_lock_dir, str):
         logger.debug(
-            "Skipping default cleanup lock in pytest without an explicit LOCK_DIR"
+            "Skipping default cleanup lock in test mode without an explicit LOCK_DIR"
         )
     else:
         try:
