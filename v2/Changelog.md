@@ -24,6 +24,7 @@ For a high-level summary see [CHANGELOG.md](../CHANGELOG.md) in the repo root.
 ### Fixed
 
 - **Pytest `rm_rf` cleanup warnings flooded test output** (`pytest.ini`, `pytest-minimal.ini`) — a narrow warning filter now ignores only the known pytest pathlib `(rm_rf) error removing` warning, leaving all other warnings visible.
+- **CI cleanup confirmation tests failed without a default config file** (`test_cleanup.py`) — the confirmation timeout, keyboard-interrupt, and none-response tests now point at a real temporary config path instead of depending on `~/.config/dar-backup/dar-backup.conf` existing on the runner.
 - **Strict-filtering test pass broke the real DAR creation barrier test** (`test_real_verify_and_backup.py`) — the barrier harness subprocess now opts out of strict filtering so its `DAR_TEST_*` wrapper variables survive to the fake `dar` executable.
 - **`--doc` could read Markdown files outside the bundled docs directory** (`dar_backup.py`, `test_readme_changelog.py`) — doc names containing path separators or `.`/`..` components are now rejected before file resolution, so `dar-backup --doc` cannot be used for path traversal while names with spaces remain supported.
 - **Clean-log changed permissions of rewritten log files** (`clean_log.py`, `test_clean_log.py`) — `clean_log_file()` now preserves the original read/write/execute mode on the replacement file instead of leaving the temporary file's owner-only mode.

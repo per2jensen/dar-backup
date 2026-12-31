@@ -509,8 +509,14 @@ def test_cleanup_confirmation_timeout(monkeypatch, caplog):
 
 
 
-def test_cleanup_confirmation_timeout(monkeypatch, caplog):
-    monkeypatch.setattr("sys.argv", ["cleanup", "--cleanup-specific-archives", "example_FULL_2024-01-01"])
+def test_cleanup_confirmation_timeout(monkeypatch, caplog, tmp_path):
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", [
+        "cleanup",
+        "--cleanup-specific-archives", "example_FULL_2024-01-01",
+        "--config-file", str(config_file),
+    ])
 
     # Simulate timeout during confirmation
     monkeypatch.setattr("dar_backup.cleanup.inputimeout", lambda **kwargs: (_ for _ in ()).throw(TimeoutOccurred))
@@ -543,8 +549,14 @@ def test_cleanup_confirmation_timeout(monkeypatch, caplog):
     assert "Timeout waiting for confirmation for FULL archive" in caplog.text
 
 
-def test_cleanup_confirmation_keyboard_interrupt(monkeypatch, caplog):
-    monkeypatch.setattr("sys.argv", ["cleanup", "--cleanup-specific-archives", "example_FULL_2024-01-01"])
+def test_cleanup_confirmation_keyboard_interrupt(monkeypatch, caplog, tmp_path):
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", [
+        "cleanup",
+        "--cleanup-specific-archives", "example_FULL_2024-01-01",
+        "--config-file", str(config_file),
+    ])
     monkeypatch.setattr("dar_backup.cleanup.inputimeout", lambda **kw: (_ for _ in ()).throw(KeyboardInterrupt))
     monkeypatch.setattr("dar_backup.cleanup.delete_archive", lambda *a, **kw: pytest.fail("Should not delete FULL"))
     monkeypatch.setattr("dar_backup.cleanup.ConfigSettings", lambda x: MagicMock(
@@ -578,13 +590,19 @@ def test_cleanup_confirmation_keyboard_interrupt(monkeypatch, caplog):
 
 from datetime import date
 
-def test_cleanup_confirmation_none_response(monkeypatch, caplog):
+def test_cleanup_confirmation_none_response(monkeypatch, caplog, tmp_path):
     caplog.set_level(logging.INFO)
 
     today_str = date.today().strftime("%Y-%m-%d")
     archive_name = f"example_FULL_{today_str}"
 
-    monkeypatch.setattr("sys.argv", ["cleanup", "--cleanup-specific-archives", archive_name])
+    config_file = tmp_path / "dar-backup.conf"
+    config_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", [
+        "cleanup",
+        "--cleanup-specific-archives", archive_name,
+        "--config-file", str(config_file),
+    ])
     monkeypatch.setattr("dar_backup.cleanup.inputimeout", lambda **kw: None)
     monkeypatch.setattr("dar_backup.cleanup.delete_archive", lambda *a, **kw: pytest.fail("Should not delete FULL"))
     monkeypatch.setattr("dar_backup.cleanup.ConfigSettings", lambda x: MagicMock(
