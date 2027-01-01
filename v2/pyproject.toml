@@ -131,7 +131,7 @@ dev = [
   "pytest-timeout>=2.4.0",
   "pytest-json-report",
   "ruff",
-  "mypy>=2.4.1",
+  "mypy>=2.5.0",
   "types-dateparser",
   "wheel>=0.45.1",
   "requests>=2.34.2",
