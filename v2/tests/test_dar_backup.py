@@ -13,8 +13,8 @@ from unittest.mock import MagicMock, mock_open
 import subprocess
 from datetime import datetime
 from dar_backup.dar_backup import ReportedRestoreTargetError, restore_backup, RestoreError
-from dar_backup.command_runner import CommandRunner
-from pathlib import Path 
+from dar_backup.command_runner import CommandResult, CommandRunner
+from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.component
@@ -735,6 +735,244 @@ def test_perform_backup_verify_failure_continues_to_next_definition(
     assert metrics_by_definition["baddef"]["verify_passed"] == 0
     assert metrics_by_definition["gooddef"]["failed_phase"] is None
     assert metrics_by_definition["gooddef"]["verify_passed"] == 1
+
+
+def test_perform_backup_preflight_validation_failure_continues(
+    tmp_path: Path,
+) -> None:
+    """One invalid -g path records a PREFLIGHT failure without blocking others.
+
+    The goal is to prove that dar-backup detects unquoted whitespace in a
+    backup-definition -g path before invoking dar, records that definition as
+    a PREFLIGHT failure, logs a clear error, and still runs later definitions.
+
+    Args:
+        tmp_path: Temporary directory provided by pytest.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If dar runs for the invalid definition, if the invalid
+            definition is not recorded as PREFLIGHT, or if a later definition
+            is blocked.
+    """
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "baddef.dcf").write_text(
+        "-R /\n-g /data\n-g 2026-12-19 11-13-26.jpeg\n",
+        encoding="utf-8",
+    )
+    (backup_d_dir / "gooddef.dcf").write_text(
+        "-R /\n-g /data\n",
+        encoding="utf-8",
+    )
+
+    args = SimpleNamespace(
+        backup_definition=None,
+        alternate_reference_archive=None,
+        darrc=None,
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+        par2_enabled=False,
+    )
+    completion_statuses: list[str] = []
+    captured_metrics: list[dict] = []
+    generic_backup_calls: list[str] = []
+
+    def fake_generic_backup(*args: Any, **kwargs: Any) -> BackupResult:
+        """Record the definition path passed to the real dar phase."""
+        del kwargs
+        generic_backup_calls.append(args[3])
+        return BackupResult(dar_exit_code=0, dar_stats={})
+
+    def capture_metrics(metrics: dict, _config: SimpleNamespace) -> None:
+        """Capture finalized per-definition metrics."""
+        captured_metrics.append(dict(metrics))
+
+    with patch(
+        "dar_backup.dar_backup.generic_backup",
+        side_effect=fake_generic_backup,
+    ), patch(
+        "dar_backup.dar_backup.create_backup_command",
+        return_value=["dar", "-c"],
+    ), patch(
+        "dar_backup.dar_backup.verify",
+        return_value=VerifyResult(
+            passed=True,
+            restore_test_passed=True,
+            files_verified=1,
+        ),
+    ), patch(
+        "dar_backup.dar_backup._register_backup_catalog",
+        return_value=(True, None),
+    ), patch(
+        "dar_backup.dar_backup._list_dar_slices",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.glob.glob",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.os.path.getsize",
+        return_value=1024,
+    ), patch(
+        "dar_backup.dar_backup.write_metrics_row",
+        side_effect=capture_metrics,
+    ), patch("dar_backup.dar_backup.logger") as mock_logger:
+        results = perform_backup(
+            args,
+            config,
+            "FULL",
+            [],
+            completion_statuses=completion_statuses,
+        )
+
+    assert any(
+        "unquoted whitespace" in message and code == 1
+        for message, code in results
+    )
+    assert sorted(completion_statuses) == ["FAILURE", "SUCCESS"]
+
+    metrics_by_definition = {
+        row["backup_definition"]: row for row in captured_metrics
+    }
+    assert set(metrics_by_definition) == {"baddef", "gooddef"}
+    assert metrics_by_definition["baddef"]["failed_phase"] == "PREFLIGHT"
+    assert "unquoted whitespace" in metrics_by_definition["baddef"]["error_summary"]
+    assert metrics_by_definition["gooddef"]["failed_phase"] is None
+
+    assert len(generic_backup_calls) == 1
+    assert generic_backup_calls[0].endswith("gooddef.dcf")
+    assert any(
+        call.args
+        and call.args[0].startswith("Backup definition 'baddef'")
+        for call in mock_logger.error.call_args_list
+    )
+
+
+def test_perform_backup_dar_parse_preflight_failure_continues(
+    tmp_path: Path,
+) -> None:
+    """A DAR parse failure records PREFLIGHT and lets later definitions run."""
+    backup_d_dir = tmp_path / "backup.d"
+    backup_dir = tmp_path / "backups"
+    backup_d_dir.mkdir()
+    backup_dir.mkdir()
+    (backup_d_dir / "baddef.dcf").write_text(
+        "-R /\n-g /data\n",
+        encoding="utf-8",
+    )
+    (backup_d_dir / "gooddef.dcf").write_text(
+        "-R /\n-g /data\n",
+        encoding="utf-8",
+    )
+
+    args = SimpleNamespace(
+        backup_definition=None,
+        alternate_reference_archive=None,
+        darrc="/fake/.darrc",
+        allow_unsafe_definition_names=False,
+    )
+    config = SimpleNamespace(
+        backup_d_dir=str(backup_d_dir),
+        backup_dir=str(backup_dir),
+        command_timeout_secs=30,
+        par2_enabled=False,
+    )
+    completion_statuses: list[str] = []
+    captured_metrics: list[dict] = []
+    generic_backup_calls: list[str] = []
+
+    def fake_dar_parse(
+        backup_definition_path: str,
+        definition_name: str,
+        _darrc: str,
+        _config: SimpleNamespace,
+    ) -> str | None:
+        """Return a parse error for baddef and pass gooddef."""
+        if backup_definition_path.endswith("baddef.dcf"):
+            return (
+                f"Backup definition '{definition_name}' failed DAR parse preflight: "
+                "Parse error: Unknown option"
+            )
+        return None
+
+    def fake_generic_backup(*args: Any, **kwargs: Any) -> BackupResult:
+        """Record the definition path passed to the real dar phase."""
+        del kwargs
+        generic_backup_calls.append(args[3])
+        return BackupResult(dar_exit_code=0, dar_stats={})
+
+    def capture_metrics(metrics: dict, _config: SimpleNamespace) -> None:
+        """Capture finalized per-definition metrics."""
+        captured_metrics.append(dict(metrics))
+
+    with patch(
+        "dar_backup.dar_backup._validate_backup_definition_with_dar",
+        side_effect=fake_dar_parse,
+    ), patch(
+        "dar_backup.dar_backup.generic_backup",
+        side_effect=fake_generic_backup,
+    ), patch(
+        "dar_backup.dar_backup.create_backup_command",
+        return_value=["dar", "-c"],
+    ), patch(
+        "dar_backup.dar_backup.verify",
+        return_value=VerifyResult(
+            passed=True,
+            restore_test_passed=True,
+            files_verified=1,
+        ),
+    ), patch(
+        "dar_backup.dar_backup._register_backup_catalog",
+        return_value=(True, None),
+    ), patch(
+        "dar_backup.dar_backup._list_dar_slices",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.glob.glob",
+        return_value=["slice.1.dar"],
+    ), patch(
+        "dar_backup.dar_backup.os.path.getsize",
+        return_value=1024,
+    ), patch(
+        "dar_backup.dar_backup.write_metrics_row",
+        side_effect=capture_metrics,
+    ), patch("dar_backup.dar_backup.logger") as mock_logger:
+        results = perform_backup(
+            args,
+            config,
+            "FULL",
+            [],
+            completion_statuses=completion_statuses,
+        )
+
+    assert any(
+        "failed DAR parse preflight" in message and code == 1
+        for message, code in results
+    )
+    assert sorted(completion_statuses) == ["FAILURE", "SUCCESS"]
+
+    metrics_by_definition = {
+        row["backup_definition"]: row for row in captured_metrics
+    }
+    assert set(metrics_by_definition) == {"baddef", "gooddef"}
+    assert metrics_by_definition["baddef"]["failed_phase"] == "PREFLIGHT"
+    assert "failed DAR parse preflight" in metrics_by_definition["baddef"]["error_summary"]
+    assert metrics_by_definition["gooddef"]["failed_phase"] is None
+
+    assert len(generic_backup_calls) == 1
+    assert generic_backup_calls[0].endswith("gooddef.dcf")
+    assert any(
+        call.args
+        and "failed DAR parse preflight" in call.args[0]
+        for call in mock_logger.error.call_args_list
+    )
 
 
 @pytest.mark.parametrize("use_alternate_reference", [False, True])
@@ -1808,6 +2046,244 @@ def test_generic_backup_warns_on_returncode_5(env):
         assert mock_runner.run.call_count == 1
         warning_texts = " ".join(str(c) for c in mock_logger.warning.call_args_list)
         assert "some files were not saved" in warning_texts
+
+
+def test_dar_exit_code_1_hint_detects_syntax_marker() -> None:
+    """Recognized dar syntax output yields a definition-focused hint.
+
+    The goal is to verify that a dar exit-code 1 result containing a stable
+    parse/syntax marker is turned into an actionable hint naming the backup
+    definition.
+    """
+    process = CommandResult(
+        returncode=1,
+        stdout="",
+        stderr="Parse error: Error in included file",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    hint = db._dar_exit_code_1_hint(
+        process,
+        "/etc/dar-backup/backup.d/media",
+    )
+
+    assert hint is not None
+    assert "backup-definition syntax error" in hint
+    assert "/etc/dar-backup/backup.d/media" in hint
+
+
+def test_generic_backup_exit_code_1_with_marker_raises_actionable_error(env) -> None:
+    """Exit code 1 with syntax output raises a BackupError carrying the hint."""
+    from dar_backup.dar_backup import generic_backup
+
+    args = SimpleNamespace(
+        darrc=env.dar_rc,
+        config_file=env.config_file,
+        verbose=False,
+    )
+    config = SimpleNamespace(
+        logfile_location=env.log_file,
+        command_timeout_secs=10,
+    )
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = CommandResult(
+        returncode=1,
+        stdout="",
+        stderr="Unknown option in backup definition",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    with patch("dar_backup.dar_backup.runner", mock_runner), \
+         patch("dar_backup.dar_backup._log_partial_backup_slices") as log_partial, \
+         patch("dar_backup.dar_backup.logger"):
+        with pytest.raises(BackupError) as excinfo:
+            generic_backup(
+                "FULL",
+                ["dar", "-c"],
+                "backup",
+                "/etc/dar-backup/backup.d/media",
+                env.dar_rc,
+                config,
+                args,
+            )
+
+    assert excinfo.value.dar_exit_code == 1
+    assert "backup-definition syntax error" in str(excinfo.value)
+    log_partial.assert_called_once_with("backup", 1)
+
+
+def test_generic_backup_exit_code_1_without_marker_keeps_generic_message(env) -> None:
+    """Exit code 1 without a syntax marker does not claim a definition error."""
+    from dar_backup.dar_backup import generic_backup
+
+    args = SimpleNamespace(
+        darrc=env.dar_rc,
+        config_file=env.config_file,
+        verbose=False,
+    )
+    config = SimpleNamespace(
+        logfile_location=env.log_file,
+        command_timeout_secs=10,
+    )
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = CommandResult(
+        returncode=1,
+        stdout="archive could not be written",
+        stderr="",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    with patch("dar_backup.dar_backup.runner", mock_runner), \
+         patch("dar_backup.dar_backup._log_partial_backup_slices") as log_partial, \
+         patch("dar_backup.dar_backup.logger"):
+        with pytest.raises(BackupError) as excinfo:
+            generic_backup(
+                "FULL",
+                ["dar", "-c"],
+                "backup",
+                "/etc/dar-backup/backup.d/media",
+                env.dar_rc,
+                config,
+                args,
+            )
+
+    assert excinfo.value.dar_exit_code == 1
+    assert "backup-definition syntax error" not in str(excinfo.value)
+    assert "dar exited with code 1" in str(excinfo.value)
+    log_partial.assert_called_once_with("backup", 1)
+
+
+def test_dar_definition_parse_preflight_rejects_syntax_error(tmp_path: Path) -> None:
+    """A DAR parse probe returning code 1 becomes a clear preflight error."""
+    definition = tmp_path / "example"
+    definition.write_text("-R /\n-g /data\n", encoding="utf-8")
+    config = SimpleNamespace(command_timeout_secs=30)
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = CommandResult(
+        returncode=1,
+        stdout="",
+        stderr="Parse error: Unknown option",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    with patch("dar_backup.dar_backup.runner", mock_runner):
+        error = db._validate_backup_definition_with_dar(
+            str(definition),
+            "example",
+            "/fake/.darrc",
+            config,
+        )
+
+    assert error is not None
+    assert "Backup definition 'example' failed DAR parse preflight" in error
+    assert "Parse error: Unknown option" in error
+
+
+def test_dar_definition_parse_preflight_accepts_non_syntax_exit_code(
+    tmp_path: Path,
+) -> None:
+    """Exit code 4 from a missing probe archive is a successful parse."""
+    definition = tmp_path / "example"
+    definition.write_text("-R /\n-g /data\n", encoding="utf-8")
+    config = SimpleNamespace(command_timeout_secs=30)
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = CommandResult(
+        returncode=4,
+        stdout="No backup file is present",
+        stderr="",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    with patch("dar_backup.dar_backup.runner", mock_runner):
+        error = db._validate_backup_definition_with_dar(
+            str(definition),
+            "example",
+            "/fake/.darrc",
+            config,
+        )
+
+    assert error is None
+
+
+def test_dar_definition_parse_preflight_reports_runner_failure(
+    tmp_path: Path,
+) -> None:
+    """A synthesized -1 runner result fails the definition preflight clearly."""
+    definition = tmp_path / "example"
+    definition.write_text("-R /\n-g /data\n", encoding="utf-8")
+    config = SimpleNamespace(command_timeout_secs=30)
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = CommandResult(
+        returncode=-1,
+        stdout="",
+        stderr="dar could not be started",
+        stdout_tail="",
+        stderr_tail="",
+    )
+
+    with patch("dar_backup.dar_backup.runner", mock_runner):
+        error = db._validate_backup_definition_with_dar(
+            str(definition),
+            "example",
+            "/fake/.darrc",
+            config,
+        )
+
+    assert error is not None
+    assert "could not be validated by DAR parse preflight" in error
+    assert "dar could not be started" in error
+
+
+@pytest.mark.integration
+def test_dar_definition_parse_preflight_real_dar(tmp_path: Path) -> None:
+    """Real dar accepts a valid definition and rejects an unknown option."""
+    import shutil
+
+    if shutil.which("dar") is None:
+        pytest.skip("dar is not installed")
+
+    darrc = Path(__file__).resolve().parent.parent / "src" / "dar_backup" / ".darrc"
+    runner = CommandRunner(
+        logger=logging.getLogger("test_dar_backup.dar_parse_preflight"),
+        command_logger=logging.getLogger(
+            "test_dar_backup.dar_parse_preflight.commands"
+        ),
+    )
+    previous_runner = db.runner
+    config = SimpleNamespace(command_timeout_secs=30)
+    valid = tmp_path / "valid"
+    invalid = tmp_path / "invalid"
+    valid.write_text("-R /tmp\n-g some-selection\n", encoding="utf-8")
+    invalid.write_text(
+        "-R /tmp\n-g some-selection\n--definitely-not-a-real-dar-option\n",
+        encoding="utf-8",
+    )
+
+    try:
+        db.runner = runner
+        valid_error = db._validate_backup_definition_with_dar(
+            str(valid),
+            "valid",
+            str(darrc),
+            config,
+        )
+        invalid_error = db._validate_backup_definition_with_dar(
+            str(invalid),
+            "invalid",
+            str(darrc),
+            config,
+        )
+    finally:
+        db.runner = previous_runner
+
+    assert valid_error is None
+    assert invalid_error is not None
+    assert "Backup definition 'invalid' failed DAR parse preflight" in invalid_error
 
 
 

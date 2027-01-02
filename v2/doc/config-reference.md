@@ -372,6 +372,28 @@ You can use as many backup definitions as you need.
 >
 > Environment variables and tilde (~) not allowed here. `dar` does not expand them.
 
+`-g` selection paths and `-P` exclusion paths that contain spaces must be
+quoted so `dar` treats them as one argument when it reads the definition
+through `-B`. Indentation before the directive is allowed. Use matching
+single, double, or back quotes:
+
+```text
+-g "Documents/old photos"
+-P 'System Volume Information'
+-P `temporary files`
+```
+
+An unquoted path such as `-g 2026-12-19 11-13-26.jpeg` is rejected during
+preflight before `dar` runs, and the affected backup definition is recorded
+with `failed_phase=PREFLIGHT`.
+
+After that check, `dar-backup` runs a fast `dar -e` dry-run parse probe. It
+removes the definition's `-R` line, passes an empty temporary directory as
+`-R` on the command line, and lets `dar` parse the definition and `.darrc`
+without reading the real source tree. Other syntax errors in those files are
+therefore reported as `failed_phase=PREFLIGHT` instead of surfacing as an
+opaque `dar` exit code 1 during the backup.
+
 ```text
  # Switch to ordered selection mode, which means that the following
  # options will be considered top to bottom

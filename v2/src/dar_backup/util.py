@@ -1533,6 +1533,118 @@ def get_backup_definition_root(backup_def_path: str) -> Optional[str]:
     return None
 
 
+_PATH_DIRECTIVE_QUOTE_CHARS = ('"', "'", '`')
+
+
+def _validate_definition_path_argument(
+    directive: str,
+    argument: str,
+    definition_name: str,
+    line_number: int,
+) -> Optional[str]:
+    """Return a diagnostic for one -g or -P argument, or None when it is valid.
+
+    dar's -B reference-file parser splits unquoted tokens on whitespace. A path
+    containing spaces must therefore be wrapped in matching single, double, or
+    back quotes. This helper reports unquoted whitespace, unterminated quotes,
+    and trailing tokens after a closing quote without interpreting the value.
+
+    Args:
+        directive: The matched directive, either '-g' or '-P'.
+        argument: The directive argument with surrounding whitespace removed.
+        definition_name: Backup definition name used in the diagnostic.
+        line_number: One-based line number used in the diagnostic.
+
+    Returns:
+        A human-readable diagnostic string, or None when the argument is valid
+        or should be left for dar to validate (for example an empty argument).
+    """
+    if not argument:
+        return None
+
+    if argument[0] in _PATH_DIRECTIVE_QUOTE_CHARS:
+        closing_quote = argument[0]
+        end = argument.find(closing_quote, 1)
+        if end == -1:
+            return (
+                f"Backup definition '{definition_name}' line {line_number}: "
+                f"unterminated quoted argument in '{directive} {argument}' — "
+                "close the quote and keep the whole path as one argument."
+            )
+        trailing = argument[end + 1:].strip()
+        if trailing:
+            return (
+                f"Backup definition '{definition_name}' line {line_number}: "
+                f"unexpected text after closing quote in '{directive} {argument}' — "
+                "keep the quoted path as a single argument."
+            )
+        return None
+
+    if any(ch.isspace() for ch in argument):
+        return (
+            f"Backup definition '{definition_name}' line {line_number}: "
+            f"unquoted whitespace in '{directive} {argument}' — "
+            f"quote paths containing spaces (e.g. {directive} \"{argument}\")."
+        )
+    return None
+
+
+def validate_backup_definition_path_arguments(
+    backup_definition_path: str,
+    definition_name: str,
+) -> Optional[str]:
+    """Validate -g and -P path arguments in a dar backup definition file.
+
+    Leading whitespace before the directive is allowed, matching dar's -B
+    parser. Comment lines are ignored. The function returns the first error
+    found so the caller can fail fast without invoking dar.
+
+    Args:
+        backup_definition_path: Path to the dar backup definition file.
+        definition_name: Backup definition name used in diagnostics.
+
+    Returns:
+        The first actionable diagnostic string, or None when every -g and -P
+        argument is valid.
+
+    Raises:
+        ValueError: If either argument is empty.
+    """
+    if not backup_definition_path:
+        raise ValueError("backup_definition_path must not be empty")
+    if not definition_name:
+        raise ValueError("definition_name must not be empty")
+
+    try:
+        with open(backup_definition_path) as f:
+            lines = f.readlines()
+    except (OSError, UnicodeError) as exc:
+        return (
+            f"Backup definition '{definition_name}' could not be read during "
+            f"preflight validation: {exc}"
+        )
+
+    for line_number, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        match = re.match(r'^\s*(-[gP])\s+(.*)$', line)
+        if not match:
+            continue
+        directive = match.group(1)
+        argument = match.group(2).strip()
+        error = _validate_definition_path_argument(
+            directive,
+            argument,
+            definition_name,
+            line_number,
+        )
+        if error is not None:
+            return error
+
+    return None
+
+
 # Reusable pattern for archive file naming
 archive_pattern = re.compile(
     r'^.+?_(FULL|DIFF|INCR)_(\d{4}-\d{2}-\d{2})'

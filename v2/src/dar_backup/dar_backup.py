@@ -40,7 +40,7 @@ from sys import stderr
 from sys import version_info
 from time import time
 from dataclasses import dataclass
-from typing import Any, Iterable, Iterator, List, NamedTuple, Optional, Tuple, cast
+from typing import Any, Iterable, Iterator, List, NamedTuple, Optional, Tuple, Union, cast
 
 from . import __about__ as about
 from dar_backup.config_settings import ConfigSettings
@@ -68,6 +68,7 @@ from dar_backup.util import validate_directory
 from dar_backup.util import archive_exists
 from dar_backup.util import inspect_archive_slices
 from dar_backup.util import get_backup_definition_root
+from dar_backup.util import validate_backup_definition_path_arguments
 from dar_backup.util import resolve_ownership_flag
 from dar_backup.util import (
     RESTORE_FAIL_CONTENT_MISMATCH,
@@ -78,7 +79,7 @@ from dar_backup.util import (
     RESTORE_FAIL_UNKNOWN_ERROR,
 )
 
-from dar_backup.command_runner import CommandRunner
+from dar_backup.command_runner import CommandResult, CommandRunner
 from dar_backup.environment import build_child_environment, log_child_environment_policy
 from dar_backup.instance_lock import InstanceLock
 from dar_backup.instance_lock import InstanceLockError
@@ -386,6 +387,200 @@ def _register_backup_catalog(
     return False, (msg, 1)
 
 
+_DAR_SYNTAX_ERROR_MARKERS = (
+    "parse error",
+    "unknown option",
+    "syntax error",
+    "error in included file",
+    "error while parsing",
+    "command line",
+)
+
+_DAR_CONDITIONAL_TARGETS = ("compress-exclusion", "verbose")
+
+
+def _command_result_text(value: Union[str, bytes]) -> str:
+    """Decode a CommandResult text field with replacement for binary output."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
+def _dar_exit_code_1_hint(
+    process: CommandResult,
+    backup_definition: str,
+) -> Optional[str]:
+    """Build a targeted hint when dar exit code 1 looks like a syntax error.
+
+    Exit code 1 means a command-line or -B included-file syntax error in dar's
+    contract. Captured output is checked for stable markers before adding a
+    hint so unrelated exit-code 1 failures keep their generic message.
+
+    Args:
+        process: The completed dar command result.
+        backup_definition: Backup definition path shown in the hint.
+
+    Returns:
+        A hint string, or None when no recognized syntax marker is present.
+
+    Raises:
+        ValueError: If backup_definition is empty.
+    """
+    if not backup_definition:
+        raise ValueError("backup_definition must not be empty")
+
+    combined = "\n".join(
+        text
+        for text in (
+            _command_result_text(process.stdout),
+            _command_result_text(process.stderr),
+            _command_result_text(process.stdout_tail),
+            _command_result_text(process.stderr_tail),
+        )
+        if text
+    ).lower()
+
+    if any(marker in combined for marker in _DAR_SYNTAX_ERROR_MARKERS):
+        return (
+            f"DAR reported a command-line or backup-definition syntax error. "
+            f"Check backup definition '{backup_definition}' and any included -B files; "
+            "-g and -P paths containing spaces must be quoted."
+        )
+    return None
+
+
+def _dar_definition_preflight_excerpt(process: CommandResult) -> str:
+    """Extract a bounded, human-readable excerpt from a DAR parse failure."""
+    combined = "\n".join(
+        text
+        for text in (
+            _command_result_text(process.stdout),
+            _command_result_text(process.stderr),
+            _command_result_text(process.stdout_tail),
+            _command_result_text(process.stderr_tail),
+        )
+        if text
+    ).strip()
+    if not combined:
+        return "No DAR output was captured."
+    return combined[:500]
+
+
+def _validate_backup_definition_with_dar(
+    backup_definition_path: str,
+    definition_name: str,
+    darrc: Optional[str],
+    config_settings: ConfigSettings,
+) -> Optional[str]:
+    """Validate a backup definition with a fast ``dar -e`` parse probe.
+
+    The probe writes a filtered copy of the definition with -R removed, passes
+    an empty temporary directory as the command-line -R, and runs dar in
+    dry-run mode. This parses every option exactly as a real backup would while
+    preventing any real source traversal. Exit code 1 is dar's documented
+    syntax-error code; all other exit codes mean parsing succeeded.
+
+    Args:
+        backup_definition_path: Path to the backup definition file.
+        definition_name: Backup definition name used in diagnostics.
+        darrc: Path to the .darrc file used by the real backup command.
+        config_settings: Configuration providing the command timeout.
+
+    Returns:
+        An actionable diagnostic string, or None when the definition parses
+        successfully or the probe is skipped because a runner is unavailable.
+
+    Raises:
+        ValueError: If backup_definition_path or definition_name is empty.
+    """
+    if not backup_definition_path:
+        raise ValueError("backup_definition_path must not be empty")
+    if not definition_name:
+        raise ValueError("definition_name must not be empty")
+    if not darrc:
+        return None
+    command_timeout_secs = getattr(config_settings, "command_timeout_secs", None)
+    if not isinstance(command_timeout_secs, int):
+        logger.debug(
+            "Skipping DAR definition parse preflight for '%s': invalid command timeout",
+            definition_name,
+        )
+        return None
+    if runner is None:
+        logger.debug(
+            "Skipping DAR definition parse preflight for '%s': runner not initialized",
+            definition_name,
+        )
+        return None
+
+    parse_dir = tempfile.mkdtemp(prefix="dar-backup-definition-preflight-")
+    try:
+        root_dir = os.path.join(parse_dir, "root")
+        os.mkdir(root_dir)
+        filtered_definition = os.path.join(parse_dir, "definition")
+        with open(backup_definition_path, encoding="utf-8") as src, open(
+            filtered_definition,
+            "w",
+            encoding="utf-8",
+        ) as dst:
+            for line in src:
+                if re.match(r'^\s*-R\s+(.*)$', line):
+                    continue
+                dst.write(line)
+
+        probe_archive = os.path.join(parse_dir, "definition-parse-probe")
+        command = [
+            "dar",
+            "-e",
+            "-c",
+            probe_archive,
+            "-R",
+            root_dir,
+            "-N",
+            "-B",
+            darrc,
+            "-B",
+            filtered_definition,
+            "-Q",
+            *_DAR_CONDITIONAL_TARGETS,
+        ]
+        process = _runner().run(
+            command,
+            timeout=command_timeout_secs,
+        )
+    except Exception as exc:  # noqa: BLE001 — logged below, returned to the caller as a preflight failure
+        logger.exception(
+            "DAR definition parse preflight could not run for '%s'",
+            definition_name,
+        )
+        return (
+            f"Backup definition '{definition_name}' DAR parse preflight could not run: {exc}"
+        )
+    finally:
+        shutil.rmtree(parse_dir, ignore_errors=True)
+
+    if process.returncode == 1:
+        excerpt = _dar_definition_preflight_excerpt(process)
+        return (
+            f"Backup definition '{definition_name}' failed DAR parse preflight: "
+            f"{excerpt}"
+        )
+    if process.returncode == -1:
+        excerpt = _dar_definition_preflight_excerpt(process)
+        return (
+            f"Backup definition '{definition_name}' could not be validated by DAR "
+            f"parse preflight: {excerpt}"
+        )
+
+    logger.debug(
+        "DAR definition parse preflight for '%s' returned code %d "
+        "(non-syntax dry-run result)",
+        definition_name,
+        process.returncode,
+    )
+    return None
+
+
 def generic_backup(
     type: str, command: List[str], backup_file: str, backup_definition: str,
     darrc: str, config_settings: ConfigSettings, args: argparse.Namespace
@@ -467,8 +662,13 @@ def generic_backup(
         else:
             # Exit codes 1, 2, 3, 6, 7, 8, 9 are genuine failures
             _log_partial_backup_slices(backup_file, process.returncode)
+            message = f"dar exited with code {process.returncode}"
+            if process.returncode == 1:
+                hint = _dar_exit_code_1_hint(process, backup_definition)
+                if hint is not None:
+                    message = f"{message} — {hint}"
             raise BackupError(
-                f"dar exited with code {process.returncode}",
+                message,
                 dar_exit_code=process.returncode,
             )
 
@@ -2304,7 +2504,18 @@ def create_backup_command(
     Returns:
         List[str]: The constructed backup command.
     """
-    base_command = ['dar', '-c', backup_file, "-N", '-B', darrc, '-B', backup_definition_path, '-Q', "compress-exclusion", "verbose"]
+    base_command = [
+        'dar',
+        '-c',
+        backup_file,
+        "-N",
+        '-B',
+        darrc,
+        '-B',
+        backup_definition_path,
+        '-Q',
+        *_DAR_CONDITIONAL_TARGETS,
+    ]
 
     if backup_type in ['DIFF', 'INCR']:
         if not latest_base_backup:
@@ -2759,7 +2970,7 @@ def perform_backup(
         start_len = len(results)
         success = True
         backup_skipped = False
-        _current_phase = "DAR"
+        _current_phase = "PREFLIGHT"
 
         # --- Per-definition banner ---
         def_start = datetime.now(UTC)
@@ -2827,6 +3038,32 @@ def perform_backup(
 
         backup_file: Optional[str] = None
         try:
+            validation_error = validate_backup_definition_path_arguments(
+                backup_definition_path,
+                backup_definition,
+            )
+            if validation_error is not None:
+                logger.error(validation_error)
+                results.append((validation_error, 1))
+                metrics["error_summary"] = validation_error
+                metrics["failed_phase"] = "PREFLIGHT"
+                success = False
+                continue
+
+            dar_parse_error = _validate_backup_definition_with_dar(
+                backup_definition_path,
+                backup_definition,
+                getattr(args, "darrc", None),
+                config_settings,
+            )
+            if dar_parse_error is not None:
+                logger.error(dar_parse_error)
+                results.append((dar_parse_error, 1))
+                metrics["error_summary"] = dar_parse_error
+                metrics["failed_phase"] = "PREFLIGHT"
+                success = False
+                continue
+
             date = datetime.now().astimezone().strftime('%Y-%m-%d')
             backup_file = os.path.join(config_settings.backup_dir, f"{backup_definition}_{backup_type}_{date}")
             metrics["archive_name"] = os.path.basename(backup_file)
@@ -2929,6 +3166,7 @@ def perform_backup(
             command = create_backup_command(backup_type, backup_file, args.darrc, backup_definition_path, latest_base_backup)
 
             # --- DAR phase ---
+            _current_phase = "DAR"
             _t0 = datetime.now(UTC)
             # Once DAR starts, the archive is explicitly unpublished until a
             # later successful verification and catalog phase prove otherwise.

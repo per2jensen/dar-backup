@@ -635,8 +635,11 @@ def _write_dar_creation_barrier(directory: Path) -> Path:
     """Create a DAR wrapper that pauses after successful archive creation.
 
     The wrapper delegates every invocation to the real DAR executable. For a
-    successful ``dar -c`` invocation, it creates the configured ready marker
-    and waits for the release marker before returning to dar-backup.
+    successful real archive creation (``dar -c`` without ``-e``), it creates
+    the configured ready marker and waits for the release marker before
+    returning to dar-backup. The ``dar -e -c`` definition parse preflight is
+    passed through without pausing so the barrier synchronizes with the real
+    archive creation instead of the preflight dry-run.
 
     Args:
         directory: Fresh directory in which to create the wrapper executable.
@@ -673,7 +676,7 @@ if not real_dar.is_absolute() or not real_dar.is_file():
 
 arguments = sys.argv[1:]
 result = subprocess.run([str(real_dar), *arguments], check=False)
-if result.returncode != 0 or "-c" not in arguments:
+if result.returncode != 0 or "-c" not in arguments or "-e" in arguments:
     raise SystemExit(result.returncode)
 
 ready_path.touch()
@@ -994,4 +997,61 @@ def test_restore_test_failure_writes_failure_to_metrics_db(
     assert catalog_result.returncode == 0, catalog_result.stderr
     assert archive_name not in catalog_result.stdout, (
         f"verification-failed archive '{archive_name}' must remain outside PITR catalog"
+    )
+
+
+def test_dar_creation_barrier_skips_dar_parse_preflight(tmp_path: Path) -> None:
+    """
+    The DAR creation barrier must pause only for a real archive creation.
+
+    The preflight change introduced a ``dar -e -c`` definition parse probe
+    that runs before the real backup. The wrapper must pass that dry-run
+    through without pausing, otherwise the restore-test failure test corrupts
+    source files before the archive is created and the backup archives the
+    corrupted content. This test proves the negative case (preflight does not
+    create the barrier) and the positive case (real ``dar -c`` does).
+
+    Uses ``/bin/true`` as the wrapped executable because the helper only
+    checks that the configured path is absolute and a file; ``/bin/true``
+    returns zero for any argument list, which keeps this test deterministic
+    and avoids invoking the real DAR binary.
+    """
+    barrier_dir = tmp_path / "dar-creation-barrier"
+    barrier_dir.mkdir()
+    ready_path = barrier_dir / "ready"
+    release_path = barrier_dir / "release"
+    wrapper = _write_dar_creation_barrier(barrier_dir)
+
+    process_env = os.environ.copy()
+    process_env["DAR_TEST_REAL_DAR"] = "/bin/true"
+    process_env["DAR_TEST_BARRIER_READY"] = str(ready_path)
+    process_env["DAR_TEST_BARRIER_RELEASE"] = str(release_path)
+
+    # Negative case: the parse preflight must exit without touching the barrier.
+    preflight = subprocess.run(  # noqa: S603 - resolved trusted test wrapper.
+        [str(wrapper), "-e", "-c", "definition-parse-probe"],
+        env=process_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert preflight.returncode == 0, preflight.stderr
+    assert not ready_path.exists(), (
+        "the barrier must not pause for the 'dar -e -c' definition parse preflight"
+    )
+
+    # Positive case: a real archive creation must create the ready marker.
+    # Pre-creating the release marker avoids blocking while still exercising
+    # the ready-marker side of the wrapper.
+    release_path.touch()
+    create = subprocess.run(  # noqa: S603 - resolved trusted test wrapper.
+        [str(wrapper), "-c", "archive"],
+        env=process_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert create.returncode == 0, create.stderr
+    assert ready_path.exists(), (
+        "the barrier must pause for a real 'dar -c' archive creation"
     )

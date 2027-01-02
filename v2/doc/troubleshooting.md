@@ -218,6 +218,36 @@ manager --list-catalogs \
 Keep the preserved `.corrupted.<timestamp>` file until the rebuilt catalog has passed the
 integrity check and its archive list has been reviewed.
 
+## Backup definition with spaces fails preflight (dar exit code 1)
+
+If a backup definition contains an unquoted `-g` or `-P` path with spaces,
+`dar-backup` rejects that definition during preflight before starting `dar`.
+The error names the definition and line and includes a correction example:
+
+```txt
+Backup definition 'media' line 3: unquoted whitespace in
+'-g 2026-12-19 11-13-26.jpeg' — quote paths containing spaces
+(e.g. -g "2026-12-19 11-13-26.jpeg").
+```
+
+The affected definition is recorded in `backup_runs` with
+`failed_phase=PREFLIGHT`, and remaining definitions still run. Fix the
+definition by wrapping the path in matching single, double, or back quotes.
+Indentation before the directive is allowed.
+
+When `dar` still exits with code 1 because of a command-line or included
+`-B` syntax error, `dar-backup` appends a hint to review the definition and
+its quoting. Search the command output log for the exact `dar` message if the
+cause is not visible in the preflight error.
+
+Other definition or `.darrc` syntax errors are caught before the backup too.
+`dar-backup` runs a fast `dar -e` dry-run probe after the `-g` and `-P`
+quoting check. It removes the definition's `-R` line and passes an empty
+temporary directory as `-R` on the command line, so `dar` parses the
+definition and `.darrc` without reading the real source tree. A syntax error
+is recorded as `failed_phase=PREFLIGHT`, while a successful dry run is treated
+as a successful parse.
+
 ## Backup warning about error code 5
 
 `dar-backup` treats this as a warning because a usable dar backup (usually) is the result.
@@ -427,6 +457,43 @@ LANG should be set to `en_US.UTF-8` in the environment in which `dar-backup` run
 This is to ensure that `dar-backup` can read the metadata `dar` emits after a backup.
 
 ---
+
+## Cleanup reports unchanged free space on Btrfs
+
+The cleanup metrics `backup_dir_free_bytes_before` and
+`backup_dir_free_bytes_after` are immediate `shutil.disk_usage(...).free`
+snapshots taken around the cleanup operation. On Btrfs, deleting files can
+therefore complete successfully while both snapshots report the same value.
+Btrfs may defer updating the visible free-space accounting until transaction
+commit, asynchronous discard, or space-cache processing completes.
+
+In one observed test, a cleanup reported:
+
+- `bytes_deleted = 284307628`
+- `slices_deleted = 1`
+- `par2_files_deleted = 8`
+- `backup_dir_free_bytes_before = 951904169984`
+- `backup_dir_free_bytes_after = 951904169984`
+
+The cleanup was successful, and the archive was absent afterwards. A later
+`df -B1` reported about 277 MB more available space, confirming that the
+storage had reclaimed the deleted data after the immediate metric samples.
+The mounted filesystem used `space_cache=v2` and `discard=async`.
+
+To investigate a similar result:
+
+```bash
+findmnt -T /path/to/backup-dir
+df -B1 /path/to/backup-dir
+cleanup --cleanup-specific-archives <archive-name>
+df -B1 /path/to/backup-dir
+```
+
+Wait briefly and run `df -B1` again. On a shared filesystem such as `$HOME`,
+other write activity can also hide the freed-space difference. Confirm that
+the cleanup itself succeeded by checking its `status`, `slices_deleted`,
+`par2_files_deleted`, and `bytes_deleted` metrics. Identical before/after
+snapshots alone do not mean that the cleanup failed.
 
 ## Known Limitations / Edge Cases
 
